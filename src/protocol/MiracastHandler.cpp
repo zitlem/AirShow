@@ -258,7 +258,8 @@ void MiracastHandler::handleSourceReady(const QByteArray& data) {
         QPointer<MiracastHandler> self(this);
         QPointer<QTcpSocket>      client(m_miceClient);
         m_securityManager->checkConnectionAsync(
-            m_sourceName, QStringLiteral("miracast"), m_sourceAddr.toString(),
+            m_sourceName, QStringLiteral("miracast"),
+            approvalIdentifier(m_sourceId, m_sourceAddr),
             [self, client](bool approved) {
                 if (!self || !client || client != self->m_miceClient ||
                     self->m_state != State::WaitingSourceReady) {
@@ -277,6 +278,13 @@ void MiracastHandler::handleSourceReady(const QByteArray& data) {
         // No security manager — connect directly (backward compatible)
         connectToSource();
     }
+}
+
+// static
+QString MiracastHandler::approvalIdentifier(const QString& miceSourceId,
+                                            const QHostAddress& address) {
+    if (!miceSourceId.isEmpty()) return QStringLiteral("miracast:") + miceSourceId;
+    return address.toString();
 }
 
 // static
