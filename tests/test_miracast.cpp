@@ -682,6 +682,9 @@ TEST(MiracastHandlerTest, MiracastPipelineDecodesOverIpv6) {
 // The IPv6 receive socket is dual-stack, so an IPv4 stream still arrives if
 // the source switches family (e.g. the address resolved differently).
 TEST(MiracastHandlerTest, MiracastIpv6PipelineAcceptsIpv4) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the IPv6 socket does not receive IPv4 on Windows";
+#endif
     if (!hasIpv6Loopback()) GTEST_SKIP() << "no IPv6 loopback (::1) on this machine";
     const int frames = decodeFramesFrom("127.0.0.1", 15032, /*ipv6Source=*/true);
     if (frames < 0) GTEST_SKIP() << "cannot build test sender (x264enc/avenc_aac missing?)";
@@ -1006,4 +1009,45 @@ TEST(MiracastHandlerTest, MidStreamMessagesKeepStreaming) {
     src.request("GET_PARAMETER", 6);
     EXPECT_EQ(cseqOf(src.next()), 6) << "expected the keepalive reply, not a SETUP";
     EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+}
+
+// ── Program change mid-stream ─────────────────────────────────────────────────
+// A source may change the transport stream's program, e.g. add audio after video
+// has started. tsdemux then replaces its pads, and video must keep decoding.
+
+TEST(MiracastHandlerTest, MiracastPipelineSurvivesProgramChange) {
+    auto makeSender = [](bool audio) {
+        std::string launch =
+            "videotestsrc is-live=true pattern=ball ! video/x-raw,width=320,height=240,framerate=30/1 "
+            "! x264enc tune=zerolatency key-int-max=15 ! h264parse ! mux. ";
+        if (audio) {
+            launch += "audiotestsrc is-live=true ! audio/x-raw,rate=48000,channels=2 "
+                      "! avenc_aac ! aacparse ! mux. ";
+        }
+        // Same SSRC, so the jitterbuffer treats both as one RTP stream
+        launch += "mpegtsmux name=mux ! rtpmp2tpay ssrc=1234 ! udpsink host=127.0.0.1 port=15034";
+        return gst_parse_launch(launch.c_str(), nullptr);
+    };
+    GstElement* videoOnly = makeSender(false);
+    GstElement* withAudio = makeSender(true);
+    if (!videoOnly || !withAudio) GTEST_SKIP() << "cannot build test sender";
+
+    MediaPipeline pipeline;
+    ASSERT_TRUE(pipeline.initMiracastPipeline(nullptr, 15034, false));
+    ASSERT_TRUE(pipeline.playMiracast());
+
+    gst_element_set_state(videoOnly, GST_STATE_PLAYING);
+    EXPECT_TRUE(waitUntil([&] { return pipeline.miracastFramesDecoded() >= 30; }, 15000));
+    gst_element_set_state(videoOnly, GST_STATE_NULL);
+
+    const uint64_t before = pipeline.miracastFramesDecoded();
+    gst_element_set_state(withAudio, GST_STATE_PLAYING);
+    EXPECT_TRUE(waitUntil([&] { return pipeline.miracastFramesDecoded() >= before + 60; }, 15000))
+        << "video stopped after the program change: " << before << " frames before, "
+        << pipeline.miracastFramesDecoded() << " after";
+
+    gst_element_set_state(withAudio, GST_STATE_NULL);
+    gst_object_unref(videoOnly);
+    gst_object_unref(withAudio);
+    pipeline.stopMiracast();
 }

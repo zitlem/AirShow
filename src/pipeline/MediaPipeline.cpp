@@ -1053,9 +1053,10 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
         "application/x-rtp,media=video,clock-rate=90000,encoding-name=MP2T");
     // Listen on the source's address family. udpsrc defaults to 0.0.0.0, which is
     // IPv4 only: when Windows resolves our host name to an IPv6 address, RTSP runs
-    // over IPv6 and so does the RTP stream, which then never arrived. "::" gives
-    // a dual-stack socket (GLib clears IPV6_V6ONLY), so IPv4 packets still arrive
-    // too. IPv4 sources keep 0.0.0.0, which also works where IPv6 is disabled.
+    // over IPv6 and so does the RTP stream, which then never arrived. On Linux and
+    // macOS "::" gives a dual-stack socket, so IPv4 packets still arrive too (not
+    // on Windows). IPv4 sources keep 0.0.0.0, which also works where IPv6 is
+    // disabled.
     g_object_set(udpsrc,
         "address", ipv6Source ? "::" : "0.0.0.0",
         "port", udpPort,
@@ -1117,31 +1118,33 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
             if (!caps) caps = gst_pad_query_caps(pad, nullptr);
             if (!caps) return;
 
-            const GstStructure* s = gst_caps_get_structure(caps, 0);
-            const gchar* mediaType = gst_structure_get_name(s);
-            gst_caps_unref(caps);
-
+            // The name points into caps: use it before unreffing them
+            const gchar* mediaType = gst_structure_get_name(gst_caps_get_structure(caps, 0));
             if (g_str_has_prefix(mediaType, "video/x-h264")) {
-                // Video pad: link to videoQueue sink
-                GstPad* sinkPad = gst_element_get_static_pad(self->videoQueue, "sink");
-                if (sinkPad && !GST_PAD_IS_LINKED(sinkPad)) {
-                    if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
-                        g_warning("MiracastPadHelper: failed to link video pad to queue");
-                    }
-                }
-                if (sinkPad) gst_object_unref(sinkPad);
+                link(pad, self->videoQueue);
             } else if (g_str_has_prefix(mediaType, "audio/")) {
-                // Audio pad: link to audioQueue sink
-                GstPad* sinkPad = gst_element_get_static_pad(self->audioQueue, "sink");
-                if (sinkPad && !GST_PAD_IS_LINKED(sinkPad)) {
-                    if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
-                        g_warning("MiracastPadHelper: failed to link audio pad to queue");
-                    }
-                }
-                if (sinkPad) gst_object_unref(sinkPad);
+                link(pad, self->audioQueue);
             } else {
                 g_message("MiracastPadHelper: ignoring unknown pad type '%s'", mediaType);
             }
+            gst_caps_unref(caps);
+        }
+
+        // When the stream's program changes (e.g. audio appears after video),
+        // tsdemux adds the new pads before removing the old ones. The new pad
+        // must take over the queue, or its branch gets no more data.
+        static void link(GstPad* pad, GstElement* queue) {
+            GstPad* sinkPad = gst_element_get_static_pad(queue, "sink");
+            if (!sinkPad) return;
+            if (GstPad* oldPad = gst_pad_get_peer(sinkPad)) {
+                gst_pad_unlink(oldPad, sinkPad);
+                gst_object_unref(oldPad);
+            }
+            if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
+                g_warning("MiracastPadHelper: failed to link %s to %s",
+                          GST_PAD_NAME(pad), GST_OBJECT_NAME(queue));
+            }
+            gst_object_unref(sinkPad);
         }
     };
 
