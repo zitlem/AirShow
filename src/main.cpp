@@ -203,6 +203,9 @@ int main(int argc, char* argv[]) {
                        "for this run (Linux). To turn it off permanently, set "
                        "wifiDirectBeacon=false under [miracast] in the settings file."));
     parser.addOption(noBeaconOption);
+    // Read by qml/main.qml; declared here so the parser accepts it
+    parser.addOption({QStringLiteral("windowed"),
+                      QStringLiteral("Run in a normal window instead of full screen.")});
     parser.process(app);
 
 #ifndef _WIN32
