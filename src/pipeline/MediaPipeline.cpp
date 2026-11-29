@@ -1014,7 +1014,10 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     GstElement* audioDecode   = gst_element_factory_make("decodebin",    "mir-audiodecode");
     GstElement* audioConvert  = gst_element_factory_make("audioconvert", "mir-audioconvert");
     GstElement* audioResample = gst_element_factory_make("audioresample","mir-audioresample");
-    GstElement* audioSink     = gst_element_factory_make("autoaudiosink","mir-audiosink");
+    // Headless (tests): no audio device either. CI machines have none, and a
+    // failing audio sink stops the whole stream, video included.
+    GstElement* audioSink     = gst_element_factory_make(
+        m_videoFrameCallback ? "autoaudiosink" : "fakesink", "mir-audiosink");
 
     // Verify all mandatory elements were created
     const bool allCreated = pipeline && udpsrc && jitterbuf && rtpmp2tdepay && tsparse && tsdemux &&
