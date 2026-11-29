@@ -45,6 +45,14 @@ MiracastHandler::MiracastHandler(ConnectionBridge* connectionBridge, QObject* pa
 {
     m_healthTimer.setInterval(1000);
     connect(&m_healthTimer, &QTimer::timeout, this, &MiracastHandler::checkStreamHealth);
+
+    m_negotiationTimer.setSingleShot(true);
+    m_negotiationTimer.setInterval(kNegotiationTimeoutMs);
+    connect(&m_negotiationTimer, &QTimer::timeout, this, [this] {
+        qWarning("Miracast: session with %s not established in time (state=%d) — giving up",
+                 qPrintable(m_sourceAddr.toString()), static_cast<int>(m_state));
+        teardown();
+    });
 }
 
 MiracastHandler::~MiracastHandler() {
@@ -79,6 +87,7 @@ void MiracastHandler::stop() {
     m_running = false;
     m_state   = State::Idle;
     m_healthTimer.stop();
+    m_negotiationTimer.stop();
 
     // Tear down RTSP client connection
     if (m_rtspSocket) {
@@ -361,6 +370,7 @@ void MiracastHandler::connectToSource() {
     m_presentationUrl.clear();
     m_sessionId.clear();
     m_m2Cseq = m_setupCseq = m_playCseq = -1;
+    m_sessionTimeoutSec = kDefaultSessionTimeout;
 
     m_rtspSocket = new QTcpSocket(this);
     connect(m_rtspSocket, &QTcpSocket::connected,
@@ -369,8 +379,16 @@ void MiracastHandler::connectToSource() {
             this, &MiracastHandler::onRtspData);
     connect(m_rtspSocket, &QTcpSocket::disconnected,
             this, &MiracastHandler::onRtspDisconnected);
+    // A connection that is never established emits no disconnected()
+    connect(m_rtspSocket, &QAbstractSocket::errorOccurred, this, [this] {
+        if (m_state != State::ConnectingToSource || !m_rtspSocket) return;
+        qWarning("Miracast: cannot connect to the source's RTSP port: %s",
+                 qPrintable(m_rtspSocket->errorString()));
+        teardown();
+    });
 
     m_state = State::ConnectingToSource;
+    m_negotiationTimer.start();
     qDebug("Miracast: connecting to RTSP server at %s:%u",
            qPrintable(m_sourceAddr.toString()),
            static_cast<unsigned>(m_rtspPort));
@@ -392,6 +410,7 @@ void MiracastHandler::onRtspData() {
     // (responses), so keepalives, triggers and TEARDOWN work in any state.
     RtspMessage msg;
     while (m_rtspSocket && parseNextRtspMessage(msg)) {
+        m_silentTicks = 0;
         qDebug("Miracast: RTSP received [%s] state=%d cseq=%d status=%d",
                msg.isRequest ? qPrintable(msg.method) : "response",
                static_cast<int>(m_state),
@@ -439,7 +458,8 @@ void MiracastHandler::handleRtspRequest(const RtspMessage& msg) {
             // M3: capability query
             const QString capResp = QString::fromUtf8(kWfdCapabilityResponse);
             m_rtspSocket->write(buildRtspResponse(msg.cseq, 200, capResp).toUtf8());
-            m_state = State::NegotiatingM4;
+            // A query during streaming must not restart the state machine
+            if (m_state != State::Streaming) m_state = State::NegotiatingM4;
             qDebug("Miracast: sent M3 capability response");
         }
         return;
@@ -454,7 +474,7 @@ void MiracastHandler::handleRtspRequest(const RtspMessage& msg) {
             m_presentationUrl = url;
             qDebug("Miracast: M4 SET_PARAMETER received — selected params:\n%s",
                    msg.body.constData());
-            m_state = State::NegotiatingM5;
+            if (m_state != State::Streaming) m_state = State::NegotiatingM5;
             qDebug("Miracast: sent M4 200 OK");
         }
 
@@ -463,7 +483,7 @@ void MiracastHandler::handleRtspRequest(const RtspMessage& msg) {
         if (!method.isEmpty()) {
             qDebug("Miracast: trigger %s received", qPrintable(method));
             if (method == QStringLiteral("SETUP")) {
-                sendSetup();
+                if (m_state != State::Streaming) sendSetup();
             } else if (method == QStringLiteral("PLAY")) {
                 sendPlay();
             } else if (method == QStringLiteral("PAUSE")) {
@@ -515,6 +535,7 @@ void MiracastHandler::handleRtspResponse(const RtspMessage& msg) {
             return;
         }
         m_sessionId = parseSessionId(msg.session);
+        m_sessionTimeoutSec = parseSessionTimeout(msg.session, kDefaultSessionTimeout);
         qDebug("Miracast: M6 SETUP accepted (session '%s') — sending M7 PLAY",
                qPrintable(m_sessionId));
 
@@ -554,6 +575,9 @@ void MiracastHandler::handleRtspResponse(const RtspMessage& msg) {
         }
 
         m_state = State::Streaming;
+        m_negotiationTimer.stop();
+        m_silentTicks = 0;
+        m_lastFrames = 0;
         m_lastStreamErrors = 0;
         m_healthTicks = 0;
         m_idrInterval = 1;
@@ -586,12 +610,31 @@ void MiracastHandler::sendIdrRequest() {
                     {}, QStringLiteral("wfd_idr_request\r\n"));
 }
 
+int MiracastHandler::silenceLimitSec() const {
+    if (m_silenceOverrideSec > 0) return m_silenceOverrideSec;
+    // Twice the keepalive deadline, so one late or lost keepalive is tolerated
+    return qBound(kMinSilenceLimitSec, 2 * qMin(m_sessionTimeoutSec, kMaxSilenceLimitSec),
+                  kMaxSilenceLimitSec);
+}
+
 void MiracastHandler::checkStreamHealth() {
-    if (m_state != State::Streaming || !m_pipeline || !m_rtspSocket) {
+    if (m_state != State::Streaming || !m_rtspSocket) {
         m_healthTimer.stop();
         return;
     }
-    const uint64_t frames = m_pipeline->miracastFramesDecoded();
+    // A source that sleeps or leaves the network never closes the connection.
+    // Either RTSP traffic or decoding video proves it is still there.
+    const uint64_t frames = m_pipeline ? m_pipeline->miracastFramesDecoded() : 0;
+    if (frames != m_lastFrames) {
+        m_lastFrames = frames;
+        m_silentTicks = 0;
+    } else if (++m_silentTicks >= silenceLimitSec()) {
+        qWarning("Miracast: nothing from %s for %d s — ending the session",
+                 qPrintable(m_sourceAddr.toString()), m_silentTicks);
+        teardown();
+        return;
+    }
+    if (!m_pipeline) return;
     const uint64_t errors = m_pipeline->miracastStreamErrors();
     ++m_healthTicks;
 
@@ -664,44 +707,43 @@ QString MiracastHandler::parseTriggerMethod(const QByteArray& body) {
 }
 
 // static
+int MiracastHandler::parseSessionTimeout(const QString& sessionHeader, int fallback) {
+    const QStringList params = sessionHeader.split(QLatin1Char(';'));
+    for (const QString& param : params) {
+        const QString p = param.trimmed();
+        if (!p.startsWith(QLatin1String("timeout="), Qt::CaseInsensitive)) continue;
+        bool ok = false;
+        const int seconds = p.mid(8).toInt(&ok);
+        if (ok && seconds > 0) return seconds;
+    }
+    return fallback;
+}
+
+// static
 QString MiracastHandler::parseSessionId(const QString& sessionHeader) {
     return sessionHeader.section(QLatin1Char(';'), 0, 0).trimmed();
 }
 
 void MiracastHandler::onRtspDisconnected() {
     qDebug("MiracastHandler: RTSP socket disconnected (state=%d)", static_cast<int>(m_state));
-    if (m_state == State::Streaming) {
-        teardown();
-    } else {
-        // Clean up and reset to waiting for next connection
-        if (m_rtspSocket) {
-            m_rtspSocket->deleteLater();
-            m_rtspSocket = nullptr;
-        }
-        m_rtspBuffer.clear();
-        if (m_pipeline) {
-            m_pipeline->stopMiracast();
-        }
-        if (m_running) {
-            m_state = State::WaitingSourceReady;
-        } else {
-            m_state = State::Idle;
-        }
-    }
+    teardown();
 }
 
 // ── Helper methods ─────────────────────────────────────────────────────────────
 
 void MiracastHandler::teardown() {
+    // Only a session that reached the HUD may clear it: another protocol may own it
+    const bool wasStreaming = m_state == State::Streaming;
     m_state = State::TearingDown;
     m_healthTimer.stop();
+    m_negotiationTimer.stop();
     qDebug("Miracast: session ended");
 
     if (m_pipeline) {
         m_pipeline->stopMiracast();
     }
 
-    if (m_connectionBridge) {
+    if (m_connectionBridge && wasStreaming) {
         m_connectionBridge->setConnected(false);
     }
 

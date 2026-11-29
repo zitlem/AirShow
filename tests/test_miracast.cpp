@@ -879,3 +879,131 @@ TEST(MiracastHandlerTest, RtspSessionWithFakeSource) {
 
     handler.stop();
 }
+
+// ── Session watchdogs and mid-stream messages ─────────────────────────────────
+// While a session is active other hosts are rejected, so every way a session can
+// fail or go quiet must return the handler to WaitingSourceReady.
+
+namespace {
+
+// A handler with one source connected over MS-MICE, pointing at rtspPort.
+struct MiceSession {
+    MiracastHandler handler{nullptr};
+    QTcpSocket      mice;
+
+    bool start(uint16_t rtspPort) {
+        if (!handler.start()) return false;
+        mice.connectToHost(QHostAddress::LocalHost, MiracastHandler::kMicePort);
+        if (!waitUntil([&] { return mice.state() == QAbstractSocket::ConnectedState; }))
+            return false;
+        mice.write(buildSourceReady(QStringLiteral("DESKTOP-TEST"), rtspPort));
+        return true;
+    }
+
+    bool reaches(MiracastHandler::State s, int timeoutMs = 3000) {
+        return waitUntil([&] { return handler.state() == s; }, timeoutMs);
+    }
+};
+
+void replyOk(FakeSource& src, const QByteArray& request) {
+    src.send("RTSP/1.0 200 OK\r\nCSeq: " + QByteArray::number(cseqOf(request)) +
+             "\r\nSession: 1;timeout=30\r\n\r\n");
+}
+
+// Shortest negotiation that ends in Streaming: M1, M2, SETUP trigger, PLAY.
+void negotiate(FakeSource& src) {
+    src.request("OPTIONS", 1);
+    src.next();                                   // our 200 OK
+    replyOk(src, src.next());                     // our M2 OPTIONS
+    src.request("SET_PARAMETER", 2, "wfd_trigger_method: SETUP\r\n");
+    src.next();                                   // our 200 OK
+    replyOk(src, src.next());                     // our SETUP
+    replyOk(src, src.next());                     // our PLAY
+}
+
+} // namespace
+
+TEST(MiracastHandlerTest, ParseSessionTimeout) {
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1;timeout=30"), 60), 30);
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1; Timeout=45"), 60), 45);
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1"), 60), 60);
+    EXPECT_EQ(MiracastHandler::parseSessionTimeout(QStringLiteral("1;timeout=x"), 60), 60);
+}
+
+TEST(MiracastHandlerTest, UnreachableRtspPortFreesReceiver) {
+    QTcpServer closed;
+    ASSERT_TRUE(closed.listen(QHostAddress::LocalHost, 0));
+    const uint16_t deadPort = closed.serverPort();
+    closed.close();
+
+    MiceSession s;
+    ASSERT_TRUE(s.start(deadPort));
+    // The MS-MICE connection is closed once the RTSP connection fails
+    EXPECT_TRUE(waitUntil([&] {
+        return s.mice.state() == QAbstractSocket::UnconnectedState;
+    }, 5000));
+    EXPECT_TRUE(s.reaches(MiracastHandler::State::WaitingSourceReady));
+}
+
+TEST(MiracastHandlerTest, StalledNegotiationTimesOut) {
+    QTcpServer rtsp;
+    ASSERT_TRUE(rtsp.listen(QHostAddress::LocalHost, 0));
+    MiceSession s;
+    s.handler.setWatchdogTimeouts(/*negotiationMs=*/500, /*silenceSec=*/0);
+    ASSERT_TRUE(s.start(rtsp.serverPort()));
+    ASSERT_TRUE(s.reaches(MiracastHandler::State::NegotiatingM1));
+    // The source accepts the connection but never sends M1
+    EXPECT_TRUE(s.reaches(MiracastHandler::State::WaitingSourceReady));
+}
+
+TEST(MiracastHandlerTest, SilentStreamTimesOut) {
+    QTcpServer rtsp;
+    ASSERT_TRUE(rtsp.listen(QHostAddress::LocalHost, 0));
+    MiceSession s;
+    s.handler.setWatchdogTimeouts(/*negotiationMs=*/10000, /*silenceSec=*/3);
+    ASSERT_TRUE(s.start(rtsp.serverPort()));
+    ASSERT_TRUE(waitUntil([&] { return rtsp.hasPendingConnections(); }));
+    FakeSource src;
+    src.sock = rtsp.nextPendingConnection();
+    negotiate(src);
+    ASSERT_TRUE(s.reaches(MiracastHandler::State::Streaming));
+
+    // Keepalives hold the session open past the limit
+    for (int cseq = 3; cseq < 8; ++cseq) {
+        waitUntil([] { return false; }, 1000);
+        src.request("GET_PARAMETER", cseq);
+        src.next();
+    }
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+
+    // Then the source goes quiet without closing anything
+    EXPECT_TRUE(s.reaches(MiracastHandler::State::WaitingSourceReady, 6000));
+}
+
+TEST(MiracastHandlerTest, MidStreamMessagesKeepStreaming) {
+    QTcpServer rtsp;
+    ASSERT_TRUE(rtsp.listen(QHostAddress::LocalHost, 0));
+    MiceSession s;
+    ASSERT_TRUE(s.start(rtsp.serverPort()));
+    ASSERT_TRUE(waitUntil([&] { return rtsp.hasPendingConnections(); }));
+    FakeSource src;
+    src.sock = rtsp.nextPendingConnection();
+    negotiate(src);
+    ASSERT_TRUE(s.reaches(MiracastHandler::State::Streaming));
+
+    src.request("GET_PARAMETER", 3, "wfd_video_formats\r\n");
+    EXPECT_EQ(cseqOf(src.next()), 3);
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+
+    src.request("SET_PARAMETER", 4,
+                "wfd_presentation_URL: rtsp://127.0.0.1/wfd1.0/streamid=0 none\r\n");
+    EXPECT_EQ(cseqOf(src.next()), 4);
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+
+    // A repeated SETUP trigger is acknowledged but does not restart the session
+    src.request("SET_PARAMETER", 5, "wfd_trigger_method: SETUP\r\n");
+    EXPECT_EQ(cseqOf(src.next()), 5);
+    src.request("GET_PARAMETER", 6);
+    EXPECT_EQ(cseqOf(src.next()), 6) << "expected the keepalive reply, not a SETUP";
+    EXPECT_EQ(s.handler.state(), MiracastHandler::State::Streaming);
+}
