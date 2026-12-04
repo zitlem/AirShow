@@ -44,10 +44,15 @@ public:
     // Default Media Receiver LOAD: play a URL. Return false if playback could not start.
     // live: the sender marked the stream LIVE (e.g. a screen being mirrored over
     // HTTP): show it as it arrives rather than clock-synced like a media file.
-    virtual bool playUrl(const QString& url, bool live) = 0;
+    // startSeconds: the LOAD's currentTime.
+    // onEnded: call at most once, on this thread, when the stream finishes or
+    // fails.
+    virtual bool playUrl(const QString& url, bool live, double startSeconds,
+                         std::function<void(bool error)> onEnded) = 0;
 
-    // Seconds into the stream started by playUrl() (what MEDIA_STATUS reports as
-    // currentTime), or -1 if unknown.
+    // Position in the media started by playUrl(), in seconds, counting from the
+    // start of the media (what MEDIA_STATUS reports as currentTime), or -1 if
+    // unknown.
     virtual double mediaPosition() { return -1.0; }
 
     // Pause / resume the stream started by playUrl() (Cast PAUSE / PLAY).

@@ -9,16 +9,20 @@
 #include <cstdlib>
 #include <string>
 #include <mutex>
+#include <atomic>
 
 namespace airshow {
 
 namespace {
-// True if autoaudiosink can actually play: probes once with a one-buffer
-// audiotestsrc pipeline taken to PAUSED. Machines without an audio stack (headless
+// True if autoaudiosink can actually play: probes with a one-buffer audiotestsrc
+// pipeline taken to PAUSED. Only success is remembered, so audio that appears
+// later (HDMI plugged in, a slow sound server) is picked up by the next session. Machines without an audio stack (headless
 // servers, CI runners) fail here; a failing sink would otherwise error whole
 // pipelines, video included. AIRSHOW_NULL_AUDIO_SINK forces "no audio".
 bool audioOutputUsable() {
-    static const bool usable = [] {
+    static std::atomic<bool> known{false};
+    if (known) return true;
+    const bool usable = [] {
         if (g_getenv("AIRSHOW_NULL_AUDIO_SINK")) return false;
         GstElement* p   = gst_pipeline_new("audio-probe");
         GstElement* src = gst_element_factory_make("audiotestsrc", nullptr);
@@ -45,6 +49,7 @@ bool audioOutputUsable() {
         gst_object_unref(p);
         return ok;
     }();
+    if (usable) known = true;
     return usable;
 }
 
@@ -294,7 +299,6 @@ void MediaPipeline::stop() {
         gst_object_unref(m_uriPipeline);
         m_uriPipeline  = nullptr;
         m_uriDecodebin = nullptr;
-        m_uriAudioSink = nullptr;
         m_uriVolume    = nullptr;
     }
     stopCast();
@@ -617,9 +621,10 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
         gst_object_unref(m_uriPipeline);
         m_uriPipeline  = nullptr;
         m_uriDecodebin = nullptr;
-        m_uriAudioSink = nullptr;
         m_uriVolume    = nullptr;
     }
+    m_uriContext.reset();
+    ++m_uriGeneration;
 
     GstElement* pipeline      = gst_pipeline_new("uri-pipeline");
     GstElement* uridecodebin  = gst_element_factory_make("uridecodebin",   "urisrc");
@@ -644,7 +649,12 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
             "max-size-time",    G_GUINT64_CONSTANT(0),
             nullptr);
     }
-    if (live && audioSink) {
+    // The no-audio fallback must still run at the stream clock, or an audio-only
+    // stream would race through to the end.
+    if (audioSink && !GST_IS_BIN(audioSink)) {
+        g_object_set(audioSink, "sync", TRUE, nullptr);
+    }
+    if (live && audioSink && GST_IS_BIN(audioSink)) {
         // Keep audio clock-synced (it paces the stream) but don't let it wait for
         // preroll: a live stream may have no audio, which would otherwise leave
         // the pipeline stuck in PAUSED.
@@ -751,34 +761,114 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     g_signal_connect(uridecodebin, "pad-added",
                      G_CALLBACK(UriPadAddedCallback::callback), padData);
 
-    // Log errors/warnings (unreachable URL, missing decoder, ...) — otherwise a
-    // failing URI pipeline just sits idle with nothing in the log. Sync handler
-    // (see initMiracastPipeline for why not gst_bus_add_watch).
+    // A sink that gets no data never prerolls, which holds the whole pipeline in
+    // PAUSED: once the stream's pads are known, drop the sink of whichever kind
+    // (audio or video) it doesn't have.
+    struct UriSinks {
+        GstElement* videoIn;
+        GstElement* videoSink;
+        GstElement* audioIn;
+        GstElement* audioSink;
+    };
+    g_signal_connect_data(uridecodebin, "no-more-pads",
+        G_CALLBACK(+[](GstElement* decodebin, gpointer data) {
+            const auto* sinks = static_cast<UriSinks*>(data);
+            GstObject* pipe = gst_element_get_parent(decodebin);
+            if (!pipe) return;
+            const auto dropIfUnused = [pipe](GstElement* in, GstElement* sink) {
+                GstPad* pad = gst_element_get_static_pad(in, "sink");
+                const bool used = pad && gst_pad_is_linked(pad);
+                if (pad) gst_object_unref(pad);
+                if (used) return;
+                gst_element_set_locked_state(sink, TRUE);
+                gst_element_set_state(sink, GST_STATE_NULL);
+                gst_bin_remove(GST_BIN(pipe), sink);
+            };
+            dropIfUnused(sinks->videoIn, sinks->videoSink);
+            dropIfUnused(sinks->audioIn, sinks->audioSink);
+            gst_object_unref(pipe);
+        }),
+        new UriSinks{videoQueue, videoSink, audioConvert, audioSink},
+        [](gpointer data, GClosure*) { delete static_cast<UriSinks*>(data); },
+        GConnectFlags(0));
+
+    // Watch the bus: log errors/warnings (unreachable URL, missing decoder, ...),
+    // report the end of the stream, and apply the start position once the stream
+    // has prerolled. Sync handler (see initMiracastPipeline for why not
+    // gst_bus_add_watch).
+    auto context = std::make_shared<UriContext>();
+    context->pipeline = pipeline;
     if (GstBus* bus = gst_element_get_bus(pipeline)) {
-        gst_bus_set_sync_handler(bus, [](GstBus*, GstMessage* msg, gpointer) -> GstBusSyncReply {
-            const GstMessageType t = GST_MESSAGE_TYPE(msg);
-            if (t == GST_MESSAGE_ERROR || t == GST_MESSAGE_WARNING) {
-                GError* err = nullptr;
-                gchar*  dbg = nullptr;
-                if (t == GST_MESSAGE_ERROR) gst_message_parse_error(msg, &err, &dbg);
-                else                        gst_message_parse_warning(msg, &err, &dbg);
-                g_warning("URI pipeline %s from %s: %s (%s)",
-                          t == GST_MESSAGE_ERROR ? "error" : "warning",
-                          GST_OBJECT_NAME(msg->src), err ? err->message : "?", dbg ? dbg : "");
-                if (err) g_error_free(err);
-                g_free(dbg);
-            }
-            return GST_BUS_DROP;
-        }, nullptr, nullptr);
+        gst_bus_set_sync_handler(bus, &MediaPipeline::onUriBusMessage,
+            new std::shared_ptr<UriContext>(context),
+            [](gpointer data) { delete static_cast<std::shared_ptr<UriContext>*>(data); });
         gst_object_unref(bus);
     }
+    m_uriContext = context;
 
     m_uriPipeline  = pipeline;
     m_uriDecodebin = uridecodebin;
-    m_uriAudioSink = audioSink;
     m_uriVolume    = volume;
 
     return true;
+}
+
+GstBusSyncReply MediaPipeline::onUriBusMessage(GstBus*, GstMessage* msg, gpointer data) {
+    UriContext& ctx = **static_cast<std::shared_ptr<UriContext>*>(data);
+    const GstMessageType t = GST_MESSAGE_TYPE(msg);
+
+    if (t == GST_MESSAGE_ERROR || t == GST_MESSAGE_WARNING) {
+        GError* err = nullptr;
+        gchar*  dbg = nullptr;
+        if (t == GST_MESSAGE_ERROR) gst_message_parse_error(msg, &err, &dbg);
+        else                        gst_message_parse_warning(msg, &err, &dbg);
+        g_warning("URI pipeline %s from %s: %s (%s)",
+                  t == GST_MESSAGE_ERROR ? "error" : "warning",
+                  GST_OBJECT_NAME(msg->src), err ? err->message : "?", dbg ? dbg : "");
+        if (err) g_error_free(err);
+        g_free(dbg);
+    }
+
+    if ((t == GST_MESSAGE_ERROR || t == GST_MESSAGE_EOS) &&
+        !ctx.ended.exchange(true) && ctx.onEnded) {
+        ctx.onEnded(t == GST_MESSAGE_ERROR);
+    }
+
+    if (t == GST_MESSAGE_ASYNC_DONE && GST_MESSAGE_SRC(msg) == GST_OBJECT(ctx.pipeline) &&
+        ctx.startPosition > 0 && !ctx.startHandled.exchange(true)) {
+        // Seeking from the bus handler would deadlock: do it on another thread.
+        gst_element_call_async(ctx.pipeline,
+            [](GstElement* element, gpointer user) {
+                UriContext& c = **static_cast<std::shared_ptr<UriContext>*>(user);
+                GstQuery* query = gst_query_new_seeking(GST_FORMAT_TIME);
+                gboolean seekable = FALSE;
+                if (gst_element_query(element, query))
+                    gst_query_parse_seeking(query, nullptr, &seekable, nullptr, nullptr);
+                gst_query_unref(query);
+                // A stream that can't seek (a transcode over HTTP) already
+                // begins at the requested position.
+                if (seekable && gst_element_seek_simple(element, GST_FORMAT_TIME,
+                        GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT),
+                        c.startPosition)) {
+                    c.seeked = true;
+                }
+            },
+            new std::shared_ptr<UriContext>(*static_cast<std::shared_ptr<UriContext>*>(data)),
+            [](gpointer user) { delete static_cast<std::shared_ptr<UriContext>*>(user); });
+    }
+    return GST_BUS_DROP;
+}
+
+void MediaPipeline::setUriStartPosition(gint64 positionNs) {
+    if (m_uriContext) m_uriContext->startPosition = positionNs;
+}
+
+void MediaPipeline::setUriEndedCallback(std::function<void(bool)> onEnded) {
+    if (m_uriContext) m_uriContext->onEnded = std::move(onEnded);
+}
+
+bool MediaPipeline::uriStartSeeked() const {
+    return m_uriContext && m_uriContext->seeked;
 }
 
 void MediaPipeline::setUri(const std::string& uri) {

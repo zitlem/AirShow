@@ -473,10 +473,15 @@ void CastSession::onMedia(const CastMessage& msg) {
         const bool live = mediaObj.value(QStringLiteral("streamType")).toString() ==
                           QLatin1String("LIVE");
         const QString dest = QString::fromStdString(msg.source_id());
-        const bool started = m_host && m_host->playUrl(contentId, live);
         m_mediaSessionId = ++m_mediaSessionCounter;
         m_media          = mediaObj;
+        m_mediaDest      = dest;
         m_mediaStart     = json.value(QStringLiteral("currentTime")).toDouble(0.0);
+        const QPointer<CastSession> self(this);
+        const int id = m_mediaSessionId;
+        const bool started = m_host && m_host->playUrl(contentId, live, m_mediaStart,
+            [self, id](bool error) { if (self) self->onMediaEnded(id, error); });
+        m_urlPlaying = started;
         m_playClock.start();
         qDebug("CastSession: LOAD media session %d starts at %.1f s", m_mediaSessionId, m_mediaStart);
         if (!started) {
@@ -505,6 +510,13 @@ void CastSession::onMedia(const CastMessage& msg) {
     }
 }
 
+void CastSession::onMediaEnded(int mediaSessionId, bool error) {
+    if (mediaSessionId != m_mediaSessionId || m_playerState == QLatin1String("IDLE")) return;
+    m_playerState = QStringLiteral("IDLE");
+    m_idleReason  = error ? QStringLiteral("ERROR") : QStringLiteral("FINISHED");
+    sendMediaStatus(m_mediaDest, 0);
+}
+
 void CastSession::sendMediaStatus(const QString& dest, int requestId) {
     QJsonArray list;
     if (m_mediaSessionId != 0) {
@@ -515,8 +527,9 @@ void CastSession::sendMediaStatus(const QString& dest, int requestId) {
             st[QStringLiteral("idleReason")] = m_idleReason;
         // Where playback is in the media: senders (VLC) place their clock by this.
         double pos = m_host ? m_host->mediaPosition() : -1.0;
-        if (pos < 0) pos = m_playClock.isValid() ? m_playClock.elapsed() / 1000.0 : 0.0;
-        st[QStringLiteral("currentTime")]    = m_mediaStart + pos;
+        if (pos < 0)
+            pos = m_mediaStart + (m_playClock.isValid() ? m_playClock.elapsed() / 1000.0 : 0.0);
+        st[QStringLiteral("currentTime")]    = pos;
         st[QStringLiteral("playbackRate")]   = 1;
         st[QStringLiteral("supportedMediaCommands")] = 1;  // PAUSE only; seeking is a re-LOAD
         st[QStringLiteral("volume")] = QJsonObject{{QStringLiteral("level"), 1.0},
@@ -610,9 +623,11 @@ void CastSession::onWebrtc(const CastMessage& msg) {
 }
 
 void CastSession::stopStreaming() {
-    // A connected session may also be playing a LOAD'd URL (no m_streaming).
-    if (!m_streaming && !m_didConnect) return;
+    // Only stop what this session started: the host's playback may be in use by
+    // another protocol.
+    if (!m_streaming && !m_urlPlaying) return;
     m_streaming.reset();
+    m_urlPlaying = false;
     if (m_host) m_host->stopStream();
 }
 

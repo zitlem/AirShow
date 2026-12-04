@@ -91,6 +91,8 @@ private:
     void onMedia(const extensions::api::cast_channel::CastMessage& msg);
     // MEDIA_STATUS for the current LOAD (empty list when nothing is loaded).
     void sendMediaStatus(const QString& dest, int requestId);
+    // The LOAD'd stream of media session `mediaSessionId` finished or failed.
+    void onMediaEnded(int mediaSessionId, bool error);
     void onWebrtc(const extensions::api::cast_channel::CastMessage& msg);
 
     // Tear down the Cast Streaming receiver and its playback pipeline, if running.
@@ -150,6 +152,8 @@ private:
     QString     m_idleReason;                 // set while IDLE after a LOAD
     double      m_mediaStart          = 0.0;  // LOAD's currentTime (where in the media we began)
     QElapsedTimer m_playClock;                // fallback when the host can't report a position
+    bool        m_urlPlaying = false;         // this session has a URL playing on the host
+    QString     m_mediaDest;                  // sender of the current LOAD
 
     // Active Cast Streaming session (created on OFFER)
     std::unique_ptr<CastStreamingReceiver> m_streaming;
