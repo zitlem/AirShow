@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "DecoderInfo.h"
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
@@ -78,7 +79,24 @@ public:
     // Phase 5: URI-based pipeline for DLNA media playback (D-04, D-05)
     // Pipeline: uridecodebin ! [video: videoconvert ! appsink → VideoFrameCallback]
     //                          [audio: audioconvert ! audioresample ! volume ! autoaudiosink]
-    bool initUriPipeline(void* qmlVideoItem);
+    // live: a live stream (a screen mirrored over HTTP, Cast LOAD streamType
+    // LIVE): clock-synced like a file with a 300 ms latency budget, late video
+    // frames (>500 ms) dropped, and the decode buffer bounded to ~1 s. A sender
+    // that streams faster than real time (VLC) is paced by back-pressure, so the
+    // picture can't race ahead of the audio. Not live: plain
+    // clock-synced playback (DLNA, Cast media).
+    bool initUriPipeline(void* qmlVideoItem, bool live = false);
+    // These apply to the pipeline made by the last initUriPipeline(); call them
+    // before setUri().
+    // Where to start. A seekable stream is seeked there once it has prerolled;
+    // uriStartSeeked() then returns true.
+    void setUriStartPosition(gint64 positionNs);
+    bool uriStartSeeked() const;
+    // Called once, from a GStreamer thread, at end of stream or on error.
+    void setUriEndedCallback(std::function<void(bool error)> onEnded);
+    // Changes with every initUriPipeline(), so a protocol can tell whether the
+    // URI pipeline is still the one it started.
+    uint64_t uriGeneration() const { return m_uriGeneration; }
     void setUri(const std::string& uri);
     void playUri();
     void pauseUri();
@@ -150,8 +168,19 @@ private:
     // Phase 5: URI-based pipeline members (separate from appsrc pipeline)
     GstElement* m_uriPipeline  = nullptr;  // separate pipeline for URI mode
     GstElement* m_uriDecodebin = nullptr;  // kept for uri property access
-    GstElement* m_uriAudioSink = nullptr;  // for mute/volume control in URI mode
     GstElement* m_uriVolume    = nullptr;  // volume element for SetVolume
+    // Shared with the bus handler, which runs on GStreamer threads.
+    struct UriContext {
+        GstElement*               pipeline = nullptr;
+        std::function<void(bool)> onEnded;
+        std::atomic<gint64>       startPosition{0};
+        std::atomic<bool>         startHandled{false};
+        std::atomic<bool>         seeked{false};
+        std::atomic<bool>         ended{false};
+    };
+    static GstBusSyncReply onUriBusMessage(GstBus* bus, GstMessage* msg, gpointer data);
+    std::shared_ptr<UriContext> m_uriContext;
+    uint64_t                    m_uriGeneration = 0;
 
     void*       m_qmlVideoItem   = nullptr;  // stored by setQmlVideoItem()
 

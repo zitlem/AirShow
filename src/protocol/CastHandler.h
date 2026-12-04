@@ -39,17 +39,28 @@ public:
     void senderConnected(const QString& senderName) override;
     void senderDisconnected() override;
     bool canDecode(const std::string& codec) override;
-    bool playUrl(const QString& url) override;
+    bool playUrl(const QString& url, bool live, double startSeconds,
+                 std::function<void(bool error)> onEnded) override;
+    double mediaPosition() override;
+    void setPaused(bool paused) override;
     bool startStream(const std::string& videoCaps, const std::string& audioCaps) override;
     void pushVideoFrame(const uint8_t* data, size_t size, bool keyFrame) override;
     void pushAudioFrame(const uint8_t* data, size_t size) override;
     void stopStream() override;
 
+    // Adds the brackets an IPv6 literal needs in a URL, if the sender left them out.
+    static QString bracketIpv6Host(const QString& url);
+
 private:
+    // True while the URI pipeline is still the one playUrl() made.
+    bool ownsUriPipeline() const;
+
     std::unique_ptr<cast::CastReceiver> m_receiver;
     ConnectionBridge*                   m_connectionBridge = nullptr;
     MediaPipeline*                      m_pipeline         = nullptr;
     SecurityManager*                    m_securityManager  = nullptr;
+    uint64_t                            m_uriGeneration    = 0;   // 0: no URL playing
+    double                              m_startSeconds     = 0.0;
 };
 
 } // namespace airshow

@@ -8,8 +8,64 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <mutex>
+#include <atomic>
 
 namespace airshow {
+
+namespace {
+// True if autoaudiosink can actually play: probes with a one-buffer audiotestsrc
+// pipeline taken to PAUSED. Only success is remembered, so audio that appears
+// later (HDMI plugged in, a slow sound server) is picked up by the next session. Machines without an audio stack (headless
+// servers, CI runners) fail here; a failing sink would otherwise error whole
+// pipelines, video included. AIRSHOW_NULL_AUDIO_SINK forces "no audio".
+bool audioOutputUsable() {
+    static std::atomic<bool> known{false};
+    if (known) return true;
+    const bool usable = [] {
+        if (g_getenv("AIRSHOW_NULL_AUDIO_SINK")) return false;
+        GstElement* p   = gst_pipeline_new("audio-probe");
+        GstElement* src = gst_element_factory_make("audiotestsrc", nullptr);
+        GstElement* snk = gst_element_factory_make("autoaudiosink", nullptr);
+        if (!p || !src || !snk) {
+            if (p) gst_object_unref(p);
+            if (src) gst_object_unref(src);
+            if (snk) gst_object_unref(snk);
+            return false;
+        }
+        g_object_set(src, "num-buffers", 1, nullptr);
+        gst_bin_add_many(GST_BIN(p), src, snk, nullptr);
+        bool ok = gst_element_link(src, snk) &&
+                  gst_element_set_state(p, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE;
+        if (ok) {
+            GstBus* bus = gst_element_get_bus(p);
+            GstMessage* m = gst_bus_timed_pop_filtered(bus, 2 * GST_SECOND,
+                GstMessageType(GST_MESSAGE_ASYNC_DONE | GST_MESSAGE_ERROR));
+            ok = m && GST_MESSAGE_TYPE(m) == GST_MESSAGE_ASYNC_DONE;
+            if (m) gst_message_unref(m);
+            gst_object_unref(bus);
+        }
+        gst_element_set_state(p, GST_STATE_NULL);
+        gst_object_unref(p);
+        return ok;
+    }();
+    if (usable) known = true;
+    return usable;
+}
+
+// autoaudiosink, or a fakesink (with a one-time log line) when there is no usable
+// audio output, so a machine without audio still shows video.
+GstElement* makeAudioSink(const char* name) {
+    if (audioOutputUsable()) return gst_element_factory_make("autoaudiosink", name);
+    static std::once_flag once;
+    std::call_once(once, [] {
+        g_message("MediaPipeline: no usable audio output — audio will be discarded");
+    });
+    GstElement* fake = gst_element_factory_make("fakesink", name);
+    if (fake) g_object_set(fake, "sync", FALSE, "async", FALSE, nullptr);
+    return fake;
+}
+}  // namespace
 
 // ── MediaPipeline ────────────────────────────────────────────────────────────
 
@@ -32,7 +88,7 @@ bool MediaPipeline::init(void* /*qmlVideoItem*/) {
     GstElement* videoSink    = createVideoSink("videosink", /*realtime=*/false);
     GstElement* audioSrc     = gst_element_factory_make("audiotestsrc",  "audiosrc");
     GstElement* audioConvert = gst_element_factory_make("audioconvert",  "audioconvert");
-    GstElement* audioSink    = gst_element_factory_make("autoaudiosink", "audiosink");
+    GstElement* audioSink    = makeAudioSink("audiosink");
 
     if (!pipeline || !videoSrc || !videoConvert || !videoSink ||
         !audioSrc || !audioConvert || !audioSink) {
@@ -201,7 +257,8 @@ void MediaPipeline::setMuted(bool muted) {
     // This preserves A/V sync — critical per PITFALLS.md.
     m_muted = muted;
     if (m_audioSink) {
-        g_object_set(m_audioSink, "volume", muted ? 0.0 : 1.0, nullptr);
+        if (g_object_class_find_property(G_OBJECT_GET_CLASS(m_audioSink), "volume"))
+            g_object_set(m_audioSink, "volume", muted ? 0.0 : 1.0, nullptr);
     }
     // Phase 5: Also mute the URI pipeline volume element if active
     if (m_uriVolume) {
@@ -242,7 +299,6 @@ void MediaPipeline::stop() {
         gst_object_unref(m_uriPipeline);
         m_uriPipeline  = nullptr;
         m_uriDecodebin = nullptr;
-        m_uriAudioSink = nullptr;
         m_uriVolume    = nullptr;
     }
     stopCast();
@@ -365,7 +421,7 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     GstElement* audioDecode   = gst_element_factory_make("decodebin",      "audiodecode");
     GstElement* audioConvert  = gst_element_factory_make("audioconvert",   "audioconvert");
     GstElement* audioResample = gst_element_factory_make("audioresample",  "audioresample");
-    GstElement* audioSink     = gst_element_factory_make("autoaudiosink",  "audiosink");
+    GstElement* audioSink     = makeAudioSink("audiosink");
 
     // Configure queues for live screen mirroring — leaky=2 drops oldest when full so
     // we always display the latest frame rather than blocking the entire pipeline.
@@ -515,7 +571,7 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     // gets stuck in PAUSED forever when audio decodebin has no caps yet.
     // autoaudiosink itself has no "async" property — must set it on the child sink
     // via "element-added" signal, which fires when the real sink is created.
-    g_signal_connect(audioSink, "element-added",
+    if (GST_IS_BIN(audioSink)) g_signal_connect(audioSink, "element-added",
         G_CALLBACK(+[](GstBin*, GstElement* child, gpointer) {
             g_object_set(child, "async", FALSE, "sync", FALSE, nullptr);
         }), nullptr);
@@ -550,25 +606,82 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
 
 // ── Phase 5: URI-based pipeline (uridecodebin) ────────────────────────────────
 
-bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
+bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     // D-04, D-05: URI-based pipeline for DLNA media playback.
     // Pipeline: uridecodebin ! [video: videoconvert ! appsink (or fakesink)]
     //                          [audio: audioconvert ! audioresample ! volume ! autoaudiosink]
     // uridecodebin emits pad-added for each decoded stream — pads are connected
     // dynamically via the same pattern as initAppsrcPipeline.
 
+    // Release any previous URI pipeline first. Senders such as VLC re-send LOAD
+    // repeatedly; overwriting m_uriPipeline would leave the old one playing
+    // (overlapping streams, doubled decode load).
+    if (m_uriPipeline) {
+        gst_element_set_state(m_uriPipeline, GST_STATE_NULL);
+        gst_object_unref(m_uriPipeline);
+        m_uriPipeline  = nullptr;
+        m_uriDecodebin = nullptr;
+        m_uriVolume    = nullptr;
+    }
+    m_uriContext.reset();
+    ++m_uriGeneration;
+
     GstElement* pipeline      = gst_pipeline_new("uri-pipeline");
     GstElement* uridecodebin  = gst_element_factory_make("uridecodebin",   "urisrc");
     GstElement* audioConvert  = gst_element_factory_make("audioconvert",   "uri-audioconvert");
     GstElement* audioResample = gst_element_factory_make("audioresample",  "uri-audioresample");
     GstElement* volume        = gst_element_factory_make("volume",         "uri-volume");
-    GstElement* audioSink     = gst_element_factory_make("autoaudiosink",  "uri-audiosink");
+    GstElement* audioSink     = makeAudioSink("uri-audiosink");
 
+    // Decoded video waiting for conversion. Not leaky, even when live: a sender
+    // such as VLC streams faster than real time (it only slows when we stop
+    // reading), so the decoder runs ahead of the clock; a leaky queue then keeps a
+    // sparse set of far-future frames and the synced sink waits for each one
+    // (measured: 9 frames in 25 s, vs 586 with a blocking queue). Back-pressure
+    // instead paces the sender through TCP.
+    GstElement* videoQueue   = gst_element_factory_make("queue",         "uri-videoqueue");
     GstElement* videoConvert = gst_element_factory_make("videoconvert",  "uri-videoconvert");
-    GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/false);
+    GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/live);
+    if (live && videoQueue) {
+        g_object_set(videoQueue,
+            "max-size-buffers", 2,
+            "max-size-bytes",   0,
+            "max-size-time",    G_GUINT64_CONSTANT(0),
+            nullptr);
+    }
+    // The no-audio fallback must still run at the stream clock, or an audio-only
+    // stream would race through to the end.
+    if (audioSink && !GST_IS_BIN(audioSink)) {
+        g_object_set(audioSink, "sync", TRUE, nullptr);
+    }
+    if (live && audioSink && GST_IS_BIN(audioSink)) {
+        // Keep audio clock-synced (it paces the stream) but don't let it wait for
+        // preroll: a live stream may have no audio, which would otherwise leave
+        // the pipeline stuck in PAUSED.
+        g_signal_connect(audioSink, "element-added",
+            G_CALLBACK(+[](GstBin*, GstElement* child, gpointer) {
+                if (g_object_class_find_property(G_OBJECT_GET_CLASS(child), "async")) {
+                    g_object_set(child, "async", FALSE, nullptr);
+                }
+            }), nullptr);
+    }
+    if (live && videoSink && uridecodebin) {
+        // Pace video to the stream clock instead of showing frames as they
+        // arrive: a bursty sender (VLC) otherwise makes the picture race ahead of
+        // the audio. Decode + conversion take longer than a frame (the software
+        // decoder alone buffers several frames), so give the pipeline a latency
+        // budget; with none, every frame is "late" at the sink. A realtime sender
+        // that outruns us is caught up by dropping frames more than 500 ms late
+        // (QoS off: upstream skipping is unpredictable); the 1 s decode buffer
+        // bounds the rest.
+        g_object_set(videoSink, "sync", TRUE, "async", FALSE,
+                     "max-lateness", G_GINT64_CONSTANT(500000000), "qos", FALSE, nullptr);
+        g_object_set(uridecodebin, "buffer-duration", G_GINT64_CONSTANT(1000000000), nullptr);
+        gst_pipeline_set_latency(GST_PIPELINE(pipeline), 300 * GST_MSECOND);
+    }
 
     if (!pipeline || !uridecodebin || !audioConvert || !audioResample || !volume || !audioSink ||
-        !videoConvert || !videoSink) {
+        !videoQueue || !videoConvert || !videoSink) {
         g_warning("MediaPipeline::initUriPipeline — failed to create one or more GStreamer elements");
         if (pipeline)      gst_object_unref(pipeline);
         if (uridecodebin)  gst_object_unref(uridecodebin);
@@ -576,6 +689,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
         if (audioResample) gst_object_unref(audioResample);
         if (volume)        gst_object_unref(volume);
         if (audioSink)     gst_object_unref(audioSink);
+        if (videoQueue)    gst_object_unref(videoQueue);
         if (videoConvert)  gst_object_unref(videoConvert);
         if (videoSink)     gst_object_unref(videoSink);
         return false;
@@ -584,7 +698,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
     // Add all elements to pipeline — uridecodebin is not linked to sinks yet;
     // dynamic pads will be linked via pad-added callback
     gst_bin_add_many(GST_BIN(pipeline),
-        uridecodebin, videoConvert, videoSink,
+        uridecodebin, videoQueue, videoConvert, videoSink,
         audioConvert, audioResample, volume, audioSink,
         nullptr);
 
@@ -596,8 +710,8 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
         return false;
     }
 
-    // Pre-link video chain: videoconvert ! videosink
-    if (!gst_element_link(videoConvert, videoSink)) {
+    // Pre-link video chain: queue ! videoconvert ! videosink
+    if (!gst_element_link_many(videoQueue, videoConvert, videoSink, nullptr)) {
         g_warning("MediaPipeline::initUriPipeline — failed to pre-link video chain");
         gst_object_unref(pipeline);
         return false;
@@ -606,10 +720,10 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
     // Connect pad-added signal on uridecodebin to link audio/video pads dynamically.
     // Payload carries the first elements of each branch's pre-linked chain.
     struct UriPadHelper {
-        GstElement* videoConvert;
+        GstElement* videoIn;      // first element of the video chain
         GstElement* audioConvert;
     };
-    auto* padData = new UriPadHelper{videoConvert, audioConvert};
+    auto* padData = new UriPadHelper{videoQueue, audioConvert};
 
     struct UriPadAddedCallback {
         static void callback(GstElement* /*decodebin*/, GstPad* pad, gpointer data) {
@@ -625,7 +739,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
             gst_caps_unref(padCaps);
 
             if (g_str_has_prefix(mediaType, "video/")) {
-                GstPad* sinkPad = gst_element_get_static_pad(payload->videoConvert, "sink");
+                GstPad* sinkPad = gst_element_get_static_pad(payload->videoIn, "sink");
                 if (sinkPad && !GST_PAD_IS_LINKED(sinkPad)) {
                     if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
                         g_warning("MediaPipeline::initUriPipeline — video pad-added link failed");
@@ -647,12 +761,114 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
     g_signal_connect(uridecodebin, "pad-added",
                      G_CALLBACK(UriPadAddedCallback::callback), padData);
 
+    // A sink that gets no data never prerolls, which holds the whole pipeline in
+    // PAUSED: once the stream's pads are known, drop the sink of whichever kind
+    // (audio or video) it doesn't have.
+    struct UriSinks {
+        GstElement* videoIn;
+        GstElement* videoSink;
+        GstElement* audioIn;
+        GstElement* audioSink;
+    };
+    g_signal_connect_data(uridecodebin, "no-more-pads",
+        G_CALLBACK(+[](GstElement* decodebin, gpointer data) {
+            const auto* sinks = static_cast<UriSinks*>(data);
+            GstObject* pipe = gst_element_get_parent(decodebin);
+            if (!pipe) return;
+            const auto dropIfUnused = [pipe](GstElement* in, GstElement* sink) {
+                GstPad* pad = gst_element_get_static_pad(in, "sink");
+                const bool used = pad && gst_pad_is_linked(pad);
+                if (pad) gst_object_unref(pad);
+                if (used) return;
+                gst_element_set_locked_state(sink, TRUE);
+                gst_element_set_state(sink, GST_STATE_NULL);
+                gst_bin_remove(GST_BIN(pipe), sink);
+            };
+            dropIfUnused(sinks->videoIn, sinks->videoSink);
+            dropIfUnused(sinks->audioIn, sinks->audioSink);
+            gst_object_unref(pipe);
+        }),
+        new UriSinks{videoQueue, videoSink, audioConvert, audioSink},
+        [](gpointer data, GClosure*) { delete static_cast<UriSinks*>(data); },
+        GConnectFlags(0));
+
+    // Watch the bus: log errors/warnings (unreachable URL, missing decoder, ...),
+    // report the end of the stream, and apply the start position once the stream
+    // has prerolled. Sync handler (see initMiracastPipeline for why not
+    // gst_bus_add_watch).
+    auto context = std::make_shared<UriContext>();
+    context->pipeline = pipeline;
+    if (GstBus* bus = gst_element_get_bus(pipeline)) {
+        gst_bus_set_sync_handler(bus, &MediaPipeline::onUriBusMessage,
+            new std::shared_ptr<UriContext>(context),
+            [](gpointer data) { delete static_cast<std::shared_ptr<UriContext>*>(data); });
+        gst_object_unref(bus);
+    }
+    m_uriContext = context;
+
     m_uriPipeline  = pipeline;
     m_uriDecodebin = uridecodebin;
-    m_uriAudioSink = audioSink;
     m_uriVolume    = volume;
 
     return true;
+}
+
+GstBusSyncReply MediaPipeline::onUriBusMessage(GstBus*, GstMessage* msg, gpointer data) {
+    UriContext& ctx = **static_cast<std::shared_ptr<UriContext>*>(data);
+    const GstMessageType t = GST_MESSAGE_TYPE(msg);
+
+    if (t == GST_MESSAGE_ERROR || t == GST_MESSAGE_WARNING) {
+        GError* err = nullptr;
+        gchar*  dbg = nullptr;
+        if (t == GST_MESSAGE_ERROR) gst_message_parse_error(msg, &err, &dbg);
+        else                        gst_message_parse_warning(msg, &err, &dbg);
+        g_warning("URI pipeline %s from %s: %s (%s)",
+                  t == GST_MESSAGE_ERROR ? "error" : "warning",
+                  GST_OBJECT_NAME(msg->src), err ? err->message : "?", dbg ? dbg : "");
+        if (err) g_error_free(err);
+        g_free(dbg);
+    }
+
+    if ((t == GST_MESSAGE_ERROR || t == GST_MESSAGE_EOS) &&
+        !ctx.ended.exchange(true) && ctx.onEnded) {
+        ctx.onEnded(t == GST_MESSAGE_ERROR);
+    }
+
+    if (t == GST_MESSAGE_ASYNC_DONE && GST_MESSAGE_SRC(msg) == GST_OBJECT(ctx.pipeline) &&
+        ctx.startPosition > 0 && !ctx.startHandled.exchange(true)) {
+        // Seeking from the bus handler would deadlock: do it on another thread.
+        gst_element_call_async(ctx.pipeline,
+            [](GstElement* element, gpointer user) {
+                UriContext& c = **static_cast<std::shared_ptr<UriContext>*>(user);
+                GstQuery* query = gst_query_new_seeking(GST_FORMAT_TIME);
+                gboolean seekable = FALSE;
+                if (gst_element_query(element, query))
+                    gst_query_parse_seeking(query, nullptr, &seekable, nullptr, nullptr);
+                gst_query_unref(query);
+                // A stream that can't seek (a transcode over HTTP) already
+                // begins at the requested position.
+                if (seekable && gst_element_seek_simple(element, GST_FORMAT_TIME,
+                        GstSeekFlags(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT),
+                        c.startPosition)) {
+                    c.seeked = true;
+                }
+            },
+            new std::shared_ptr<UriContext>(*static_cast<std::shared_ptr<UriContext>*>(data)),
+            [](gpointer user) { delete static_cast<std::shared_ptr<UriContext>*>(user); });
+    }
+    return GST_BUS_DROP;
+}
+
+void MediaPipeline::setUriStartPosition(gint64 positionNs) {
+    if (m_uriContext) m_uriContext->startPosition = positionNs;
+}
+
+void MediaPipeline::setUriEndedCallback(std::function<void(bool)> onEnded) {
+    if (m_uriContext) m_uriContext->onEnded = std::move(onEnded);
+}
+
+bool MediaPipeline::uriStartSeeked() const {
+    return m_uriContext && m_uriContext->seeked;
 }
 
 void MediaPipeline::setUri(const std::string& uri) {
@@ -712,7 +928,8 @@ void MediaPipeline::setVolume(double volume) {
     }
     // Also set on appsrc pipeline audio sink if active (for consistency)
     if (m_audioSink) {
-        g_object_set(m_audioSink, "volume", volume, nullptr);
+        if (g_object_class_find_property(G_OBJECT_GET_CLASS(m_audioSink), "volume"))
+            g_object_set(m_audioSink, "volume", volume, nullptr);
     }
 }
 
@@ -897,7 +1114,7 @@ bool MediaPipeline::initCastPipeline(const std::string& videoCaps, const std::st
         GstElement* decode   = gst_element_factory_make("decodebin", "cast-audio-decode");
         GstElement* convert  = gst_element_factory_make("audioconvert", "cast-audioconvert");
         GstElement* resample = gst_element_factory_make("audioresample", "cast-audioresample");
-        GstElement* sink     = gst_element_factory_make("autoaudiosink", "cast-audiosink");
+        GstElement* sink     = makeAudioSink("cast-audiosink");
         if (!audioSrc || !queue || !decode || !convert || !resample || !sink) {
             for (GstElement* e : {audioSrc, queue, decode, convert, resample, sink})
                 if (e) gst_object_unref(e);
@@ -914,7 +1131,7 @@ bool MediaPipeline::initCastPipeline(const std::string& videoCaps, const std::st
                               GConnectFlags(0));
         // Same as the AirPlay pipeline: the real audio sink inside autoaudiosink must not
         // wait for preroll, or the live pipeline stalls in PAUSED.
-        g_signal_connect(sink, "element-added",
+        if (GST_IS_BIN(sink)) g_signal_connect(sink, "element-added",
             G_CALLBACK(+[](GstBin*, GstElement* child, gpointer) {
                 if (g_object_class_find_property(G_OBJECT_GET_CLASS(child), "async"))
                     g_object_set(child, "async", FALSE, "sync", FALSE, nullptr);
@@ -1016,8 +1233,9 @@ bool MediaPipeline::initMiracastPipeline(void* /*qmlVideoItem*/, int udpPort, bo
     GstElement* audioResample = gst_element_factory_make("audioresample","mir-audioresample");
     // Headless (tests): no audio device either. CI machines have none, and a
     // failing audio sink stops the whole stream, video included.
-    GstElement* audioSink     = gst_element_factory_make(
-        m_videoFrameCallback ? "autoaudiosink" : "fakesink", "mir-audiosink");
+    GstElement* audioSink     = m_videoFrameCallback
+        ? makeAudioSink("mir-audiosink")
+        : gst_element_factory_make("fakesink", "mir-audiosink");
 
     // Verify all mandatory elements were created
     const bool allCreated = pipeline && udpsrc && jitterbuf && rtpmp2tdepay && tsparse && tsdemux &&

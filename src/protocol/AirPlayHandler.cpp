@@ -72,6 +72,16 @@ static void raop_cb_display_pin(void* cls, char* pin) {
     static_cast<airshow::AirPlayHandler*>(cls)->onDisplayPin(pin ? pin : "");
 }
 
+static void raop_cb_register_client(void* cls, const char* deviceId, const char* pk,
+                                    const char* name) {
+    static_cast<airshow::AirPlayHandler*>(cls)->onRegisterClient(
+        deviceId ? deviceId : "", pk ? pk : "", name ? name : "");
+}
+
+static bool raop_cb_check_register(void* cls, const char* pk) {
+    return static_cast<airshow::AirPlayHandler*>(cls)->onCheckRegister(pk ? pk : "");
+}
+
 // UxPlay calls these callbacks unconditionally (no null guard in UxPlay source).
 // Without them the function pointers are null → assert / SIGSEGV.
 
@@ -85,6 +95,17 @@ static int raop_cb_video_set_codec(void* /*cls*/, video_codec_t /*codec*/) {
     // Return 0 = accepted. AirShow uses a fixed GStreamer pipeline so no action needed.
     return 0;
 }
+
+// AirPlay video (HLS) is not supported, but UxPlay serves its control requests
+// and calls these without a null check, so each one needs a stub.
+static void raop_cb_on_video_play(void*, const char*, const float) {}
+static void raop_cb_on_video_scrub(void*, const float) {}
+static void raop_cb_on_video_rate(void*, const float) {}
+static void raop_cb_on_video_stop(void*) {}
+static void raop_cb_on_video_acquire_playback_info(void*, playback_info_t* info) {
+    if (info) info->duration = -1.0;   // "nothing is playing"
+}
+static float raop_cb_on_video_playlist_remove(void*) { return 0.0f; }
 
 static void raop_cb_video_reset(void* /*cls*/, reset_type_t /*reset_type*/) {
     // Called on RTP shutdown / connection reset. Pipeline teardown is handled
@@ -150,10 +171,19 @@ bool AirPlayHandler::start() {
     callbacks.audio_set_client_volume     = raop_cb_audio_set_client_volume;
     callbacks.video_set_codec             = raop_cb_video_set_codec;
     callbacks.video_reset                 = raop_cb_video_reset;
+    callbacks.on_video_play               = raop_cb_on_video_play;
+    callbacks.on_video_scrub              = raop_cb_on_video_scrub;
+    callbacks.on_video_rate               = raop_cb_on_video_rate;
+    callbacks.on_video_stop               = raop_cb_on_video_stop;
+    callbacks.on_video_acquire_playback_info = raop_cb_on_video_acquire_playback_info;
+    callbacks.on_video_playlist_remove    = raop_cb_on_video_playlist_remove;
     callbacks.conn_feedback               = raop_cb_conn_feedback;
     // PIN pairing (D-05, D-06): set display_pin trampoline if PIN is enabled
     if (m_securityManager && m_securityManager->isPinEnabled()) {
         callbacks.display_pin = raop_cb_display_pin;
+        // Without check_register UxPlay lets any returning client skip the PIN.
+        callbacks.register_client = raop_cb_register_client;
+        callbacks.check_register  = raop_cb_check_register;
     }
 
     // 2. Initialise RAOP server
@@ -186,12 +216,14 @@ bool AirPlayHandler::start() {
         const std::string name = m_discoveryManager ? m_discoveryManager->receiverName()
                                                     : std::string("AirShow");
 
+        // pin_pw = 1 makes the /info reply advertise pw=true, so iOS asks for the PIN.
+        const bool pinEnabled = m_securityManager && m_securityManager->isPinEnabled();
         int dnssd_err = 0;
         dnssd_t* dnssd = dnssd_init(name.c_str(),
                                      static_cast<int>(name.size()),
                                      hwAddr.data(),
                                      static_cast<int>(hwAddr.size()),
-                                     &dnssd_err, 0);
+                                     &dnssd_err, pinEnabled ? 1 : 0);
         if (!dnssd) {
             g_warning("AirPlayHandler::start — dnssd_init failed (err=%d)", dnssd_err);
         } else {
@@ -219,7 +251,10 @@ bool AirPlayHandler::start() {
     // 3b. Enable PIN pairing if configured (D-05, D-06, D-07).
     //     MUST be called after raop_init2 and before raop_start_httpd (Pitfall 2).
     if (m_securityManager && m_securityManager->isPinEnabled()) {
-        int pinValue = m_securityManager->pin().toInt();
+        const int pinValue = raopPinValue(m_securityManager->pin().toStdString());
+        if (pinValue == 0) {
+            g_warning("AirPlayHandler::start — stored PIN is not 4 digits; UxPlay will pick a random PIN per pairing");
+        }
         raop_set_plist(m_raop, "pin", pinValue);
     }
 
@@ -471,6 +506,43 @@ std::string AirPlayHandler::readPublicKeyFromKeyfile() const {
     }
 
     return hexPk;
+}
+
+// ── PIN pairing register ─────────────────────────────────────────────────────
+//
+// register_client: UxPlay calls this on SETUP for a session that completed
+// pair-setup-pin (the client typed the right PIN); pk is the client's Ed25519
+// public key. check_register: called on pair-verify by a returning client; pk is
+// the key it presents, and pair-verify then makes it prove it holds the private
+// key. Unknown keys are refused, so iOS falls back to PIN pairing.
+
+void AirPlayHandler::onRegisterClient(const std::string& deviceId, const std::string& pk,
+                                      const std::string& name) {
+    if (!m_securityManager || pk.empty()) return;
+    g_message("AirPlayHandler: PIN pairing succeeded for '%s' (%s) — remembering it",
+              name.c_str(), deviceId.c_str());
+    m_securityManager->addPinPairedClient(QString::fromStdString(pk));
+}
+
+bool AirPlayHandler::onCheckRegister(const std::string& pk) {
+    const bool known = m_securityManager &&
+                       m_securityManager->isPinPairedClient(QString::fromStdString(pk));
+    if (!known) {
+        g_message("AirPlayHandler: returning client has not paired with the current PIN — refusing pair-verify");
+    }
+    return known;
+}
+
+// ── raopPinValue() ───────────────────────────────────────────────────────────
+
+int AirPlayHandler::raopPinValue(const std::string& pin) {
+    if (pin.size() != 4) return 0;
+    int n = 0;
+    for (char c : pin) {
+        if (c < '0' || c > '9') return 0;
+        n = n * 10 + (c - '0');
+    }
+    return 10000 + n;
 }
 
 // ── onDisplayPin() ───────────────────────────────────────────────────────────

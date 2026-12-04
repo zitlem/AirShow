@@ -1,0 +1,2 @@
+# Patches are applied to LF sources.
+*.patch -text

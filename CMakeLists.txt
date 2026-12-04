@@ -106,9 +106,28 @@ endif()
 # build machine's CPU: CI runners have AVX-512, so released binaries crashed with
 # STATUS_ILLEGAL_INSTRUCTION (0xC000001D) on CPUs without it (issue #2).
 set(NO_MARCH_NATIVE ON CACHE BOOL "Do not build UxPlay with -march=native" FORCE)
-add_subdirectory(vendor/uxplay/lib/llhttp)
-add_subdirectory(vendor/uxplay/lib/playfair)
-add_subdirectory(vendor/uxplay/lib)
+# UxPlay is built from a patched copy, so the submodule stays pristine. The patch
+# makes PIN pairing enforceable and bounds-checks the pairing requests.
+set(UXPLAY_LIB_DIR "${CMAKE_BINARY_DIR}/uxplay-lib")
+set(UXPLAY_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-pin-hardening.patch")
+file(GLOB_RECURSE UXPLAY_LIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/uxplay/lib/*")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${UXPLAY_PATCH} ${UXPLAY_LIB_SOURCES})
+find_package(Git REQUIRED)
+file(REMOVE_RECURSE "${UXPLAY_LIB_DIR}")
+file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/vendor/uxplay/lib/" DESTINATION "${UXPLAY_LIB_DIR}")
+# GIT_CEILING_DIRECTORIES: otherwise git finds the AirShow repository and silently
+# skips files outside it.
+execute_process(
+  COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${CMAKE_BINARY_DIR}"
+          ${GIT_EXECUTABLE} apply --ignore-whitespace -p1 "${UXPLAY_PATCH}"
+  WORKING_DIRECTORY "${UXPLAY_LIB_DIR}"
+  RESULT_VARIABLE _uxplay_patch_result)
+if(NOT _uxplay_patch_result EQUAL 0)
+  message(FATAL_ERROR "Could not apply ${UXPLAY_PATCH} to vendor/uxplay")
+endif()
+add_subdirectory("${UXPLAY_LIB_DIR}/llhttp" "${CMAKE_BINARY_DIR}/uxplay-build/llhttp")
+add_subdirectory("${UXPLAY_LIB_DIR}/playfair" "${CMAKE_BINARY_DIR}/uxplay-build/playfair")
+add_subdirectory("${UXPLAY_LIB_DIR}" "${CMAKE_BINARY_DIR}/uxplay-build/lib")
 if(WIN32)
   # ...and drop the Bonjour SDK import library UxPlay links unconditionally.
   foreach(prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
@@ -126,7 +145,7 @@ get_target_property(_airplay_srcs airplay SOURCES)
 list(FILTER _airplay_srcs EXCLUDE REGEX "(^|/)dnssd\\.c$")
 set_property(TARGET airplay PROPERTY SOURCES ${_airplay_srcs})
 target_sources(airplay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/airplay/airshow_dnssd.c)
-target_include_directories(airplay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/uxplay/lib)
+target_include_directories(airplay PRIVATE ${UXPLAY_LIB_DIR})
 
 # Main executable
 qt_add_executable(airshow

@@ -42,7 +42,21 @@ public:
     virtual bool canDecode(const std::string& codec) = 0;
 
     // Default Media Receiver LOAD: play a URL. Return false if playback could not start.
-    virtual bool playUrl(const QString& url) = 0;
+    // live: the sender marked the stream LIVE (e.g. a screen being mirrored over
+    // HTTP): show it as it arrives rather than clock-synced like a media file.
+    // startSeconds: the LOAD's currentTime.
+    // onEnded: call at most once, on this thread, when the stream finishes or
+    // fails.
+    virtual bool playUrl(const QString& url, bool live, double startSeconds,
+                         std::function<void(bool error)> onEnded) = 0;
+
+    // Position in the media started by playUrl(), in seconds, counting from the
+    // start of the media (what MEDIA_STATUS reports as currentTime), or -1 if
+    // unknown.
+    virtual double mediaPosition() { return -1.0; }
+
+    // Pause / resume the stream started by playUrl() (Cast PAUSE / PLAY).
+    virtual void setPaused(bool /*paused*/) {}
 
     // Cast Streaming (mirroring). startStream() is given GStreamer-style caps for
     // the selected streams (empty when that kind is absent); then decrypted,

@@ -102,13 +102,68 @@ bool CastHandler::canDecode(const std::string& codec) {
     return false;
 }
 
-bool CastHandler::playUrl(const QString& url) {
+// Senders (VLC) may send an IPv6 literal without brackets, which is not a valid
+// URL: http://fde8::1:8010/x. Bracket it so souphttpsrc can parse the host.
+QString CastHandler::bracketIpv6Host(const QString& url) {
+    const int schemeEnd = url.indexOf(QStringLiteral("://"));
+    if (schemeEnd < 0) return url;
+    int hostStart = schemeEnd + 3;
+    int hostEnd = url.indexOf(QLatin1Char('/'), hostStart);
+    if (hostEnd < 0) hostEnd = url.size();
+    // Skip "user:password@".
+    const int at = url.left(hostEnd).lastIndexOf(QLatin1Char('@'));
+    if (at >= hostStart) hostStart = at + 1;
+    const QString authority = url.mid(hostStart, hostEnd - hostStart);
+    if (authority.startsWith(QLatin1Char('[')) || authority.count(QLatin1Char(':')) < 2)
+        return url;  // already bracketed, or hostname/IPv4[:port]
+    const int lastColon = authority.lastIndexOf(QLatin1Char(':'));
+    const QString host = authority.left(lastColon);
+    const QString port = authority.mid(lastColon + 1);
+    return url.left(hostStart) + QLatin1Char('[') + host + QStringLiteral("]:") + port +
+           url.mid(hostEnd);
+}
+
+bool CastHandler::playUrl(const QString& rawUrl, bool live, double startSeconds,
+                          std::function<void(bool)> onEnded) {
+    const QString url = bracketIpv6Host(rawUrl);
     // Same URI pipeline as DLNA.
-    if (!m_pipeline || !m_pipeline->initUriPipeline(nullptr)) return false;
+    if (!m_pipeline || !m_pipeline->initUriPipeline(nullptr, live)) return false;
+    const uint64_t generation = m_pipeline->uriGeneration();
+    m_uriGeneration = generation;
+    m_startSeconds  = startSeconds > 0 ? startSeconds : 0.0;
+    if (!live) m_pipeline->setUriStartPosition(static_cast<gint64>(m_startSeconds * GST_SECOND));
+    // Runs on a GStreamer thread: hop to ours, and ignore a replaced stream.
+    m_pipeline->setUriEndedCallback([this, generation, onEnded](bool error) {
+        QMetaObject::invokeMethod(this, [this, generation, onEnded, error]() {
+            if (generation == m_uriGeneration && ownsUriPipeline() && onEnded) onEnded(error);
+        }, Qt::QueuedConnection);
+    });
     m_pipeline->setUri(url.toStdString());
     m_pipeline->playUri();
-    qDebug("CastHandler: URI pipeline started for '%s'", qPrintable(url));
+    qDebug("CastHandler: URI pipeline started for '%s'%s", qPrintable(url),
+           live ? " (live)" : "");
     return true;
+}
+
+bool CastHandler::ownsUriPipeline() const {
+    return m_pipeline && m_uriGeneration != 0 &&
+           m_pipeline->uriGeneration() == m_uriGeneration;
+}
+
+double CastHandler::mediaPosition() {
+    if (!ownsUriPipeline()) return -1.0;
+    const gint64 ns = m_pipeline->queryPosition();
+    if (ns < 0) return -1.0;
+    // After a seek the pipeline counts from the start of the media; otherwise the
+    // stream itself began at the requested position.
+    const double pos = double(ns) / double(GST_SECOND);
+    return m_pipeline->uriStartSeeked() ? pos : m_startSeconds + pos;
+}
+
+void CastHandler::setPaused(bool paused) {
+    if (!ownsUriPipeline()) return;
+    if (paused) m_pipeline->pauseUri();
+    else        m_pipeline->playUri();
 }
 
 bool CastHandler::startStream(const std::string& videoCaps, const std::string& audioCaps) {
@@ -124,7 +179,12 @@ void CastHandler::pushAudioFrame(const uint8_t* data, size_t size) {
 }
 
 void CastHandler::stopStream() {
-    if (m_pipeline) m_pipeline->stopCast();
+    if (m_pipeline) {
+        m_pipeline->stopCast();
+        // DLNA shares the URI pipeline: leave it alone if it has taken over.
+        if (ownsUriPipeline()) m_pipeline->stopUri();
+    }
+    m_uriGeneration = 0;
 }
 
 } // namespace airshow

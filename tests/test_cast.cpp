@@ -29,6 +29,8 @@
 
 // Project headers
 #include "protocol/CastHandler.h"
+#include <QUrl>
+#include <QTemporaryDir>
 #include "protocol/CastCredentials.h"
 #include "pipeline/MediaPipeline.h"
 #include "ui/ConnectionBridge.h"
@@ -37,6 +39,7 @@
 #include "cast/CastReceiverHost.h"
 #include "cast/CastStreamingOffer.h"
 #include "cast/CastStreamingReceiver.h"
+#include "cast/CastSession.h"
 
 // Generated protobuf header (from cast_channel.proto)
 #include "cast_channel.pb.h"
@@ -710,6 +713,9 @@ public:
     std::vector<QString> approvalRequests;
     std::function<void(bool)> pendingApproval;
     int connected = 0;
+    std::vector<QString> played;   // URLs from playUrl()
+    bool playOk = true;
+    std::vector<bool> pauses;      // setPaused() calls
 
     void requestApproval(const QString& name, const QHostAddress&,
                          std::function<void(bool)> done) override {
@@ -719,11 +725,18 @@ public:
     void senderConnected(const QString&) override { ++connected; }
     void senderDisconnected() override { --connected; }
     bool canDecode(const std::string&) override { return false; }
-    bool playUrl(const QString&) override { return false; }
+    std::function<void(bool)> mediaEnded;
+    bool playUrl(const QString& url, bool, double, std::function<void(bool)> ended) override {
+        played.push_back(url);
+        mediaEnded = std::move(ended);
+        return playOk;
+    }
+    void setPaused(bool p) override { pauses.push_back(p); }
     bool startStream(const std::string&, const std::string&) override { return false; }
     void pushVideoFrame(const uint8_t*, size_t, bool) override {}
     void pushAudioFrame(const uint8_t*, size_t) override {}
-    void stopStream() override {}
+    int stops = 0;
+    void stopStream() override { ++stops; }
 };
 
 void sendCast(QSslSocket& sock, const CastMessage& msg) {
@@ -845,8 +858,199 @@ TEST(CastReceiverTest, StandaloneHostAuthAndApproval) {
     sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.tp.connection",
                            R"({"type":"CONNECT"})"));
     ASSERT_TRUE(spinUntil([&] { return host.connected == 1; }));
+
+    // LOAD is answered BUFFERING (to the request), then PLAYING, with one stable
+    // mediaSessionId; GET_STATUS then reports the loaded media. Senders (VLC)
+    // re-send LOAD until they see this.
+    const auto statusOf = [](const CastMessage& m) {
+        return QJsonDocument::fromJson(QByteArray::fromStdString(m.payload_utf8())).object();
+    };
+    got.clear();
+    sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media",
+        R"({"type":"LOAD","requestId":5,"media":{"contentId":"http://10.0.0.2:8010/s","contentType":"video/x-matroska","streamType":"LIVE"}})"));
+    ASSERT_TRUE(spinUntil([&] { pump(); return got.size() >= 2; }));
+    ASSERT_EQ(host.played.size(), 1u);
+    const QJsonObject buffering = statusOf(got[0]);
+    const QJsonObject playing   = statusOf(got[1]);
+    EXPECT_EQ(buffering["requestId"].toInt(), 5);
+    EXPECT_EQ(buffering["status"].toArray()[0].toObject()["playerState"].toString(), "BUFFERING");
+    EXPECT_EQ(playing["status"].toArray()[0].toObject()["playerState"].toString(), "PLAYING");
+    const int mediaSessionId = playing["status"].toArray()[0].toObject()["mediaSessionId"].toInt();
+    EXPECT_NE(mediaSessionId, 0);
+    EXPECT_EQ(buffering["status"].toArray()[0].toObject()["mediaSessionId"].toInt(), mediaSessionId);
+
+    got.clear();
+    sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media",
+                           R"({"type":"GET_STATUS","requestId":6})"));
+    ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
+    const QJsonObject polled = statusOf(got[0]);
+    EXPECT_EQ(polled["requestId"].toInt(), 6);
+    ASSERT_EQ(polled["status"].toArray().size(), 1);
+    EXPECT_EQ(polled["status"].toArray()[0].toObject()["playerState"].toString(), "PLAYING");
+    EXPECT_EQ(polled["status"].toArray()[0].toObject()["mediaSessionId"].toInt(), mediaSessionId);
+    EXPECT_EQ(polled["status"].toArray()[0].toObject()["media"].toObject()["contentId"].toString(),
+              "http://10.0.0.2:8010/s");
+
+    // PAUSE / PLAY drive the host and report the new state.
+    for (const bool pause : {true, false}) {
+        got.clear();
+        sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media",
+            pause ? R"({"type":"PAUSE","requestId":8})" : R"({"type":"PLAY","requestId":9})"));
+        ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
+        EXPECT_EQ(statusOf(got[0])["status"].toArray()[0].toObject()["playerState"].toString(),
+                  pause ? "PAUSED" : "PLAYING");
+    }
+    EXPECT_EQ(host.pauses, (std::vector<bool>{true, false}));
+
+    // End of stream is reported as IDLE / FINISHED, so a sender can advance.
+    got.clear();
+    ASSERT_TRUE(host.mediaEnded);
+    host.mediaEnded(false);
+    ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
+    const QJsonObject ended = statusOf(got[0])["status"].toArray()[0].toObject();
+    EXPECT_EQ(ended["playerState"].toString(), "IDLE");
+    EXPECT_EQ(ended["idleReason"].toString(), "FINISHED");
+
+    // A LOAD the host can't play is reported as LOAD_FAILED.
+    host.playOk = false;
+    got.clear();
+    sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media",
+        R"({"type":"LOAD","requestId":7,"media":{"contentId":"http://10.0.0.2:8010/t"}})"));
+    ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
+    EXPECT_EQ(statusOf(got[0])["type"].toString(), "LOAD_FAILED");
+
     sock.disconnectFromHost();
     ASSERT_TRUE(spinUntil([&] { return host.connected == 0; }));
 
     receiver.stop();
+}
+
+// LOAD: newer senders (GNOME Network Displays) send only media.contentUrl;
+// contentUrl wins when both are present, contentId is the fallback.
+TEST(CastSessionTest, MediaUrlFromLoad) {
+    using airshow::cast::CastSession;
+    const auto media = [](const char* json) {
+        return QJsonDocument::fromJson(json).object();
+    };
+    EXPECT_EQ(CastSession::mediaUrl(media(R"({"contentUrl":"http://10.0.0.2:8080/","streamType":"LIVE"})")),
+              QStringLiteral("http://10.0.0.2:8080/"));
+    EXPECT_EQ(CastSession::mediaUrl(media(R"({"contentId":"http://a/b.mp4"})")),
+              QStringLiteral("http://a/b.mp4"));
+    EXPECT_EQ(CastSession::mediaUrl(media(R"({"contentId":"abc123","contentUrl":"http://a/c.mp4"})")),
+              QStringLiteral("http://a/c.mp4"));
+    EXPECT_TRUE(CastSession::mediaUrl(media(R"({"streamType":"LIVE"})")).isEmpty());
+}
+
+TEST(CastHandlerTest, BracketsBareIpv6Hosts) {
+    using airshow::CastHandler;
+    EXPECT_EQ(CastHandler::bracketIpv6Host("http://fde8::1:8010/x"), "http://[fde8::1]:8010/x");
+    EXPECT_EQ(CastHandler::bracketIpv6Host("http://[fde8::1]:8010/x"), "http://[fde8::1]:8010/x");
+    EXPECT_EQ(CastHandler::bracketIpv6Host("http://u:p@10.0.0.2:80/x"), "http://u:p@10.0.0.2:80/x");
+    EXPECT_EQ(CastHandler::bracketIpv6Host("http://u:p@fde8::1:80/x"), "http://u:p@[fde8::1]:80/x");
+}
+
+// ── URL playback on a real pipeline ──────────────────────────────────────────
+
+namespace {
+
+// A 3 s clip with a picture and a silent audio track, or just one of the two.
+QString makeClip(const QTemporaryDir& dir, bool video = true, bool audio = true) {
+    const QString path = dir.filePath("clip.mkv");
+    std::string desc =
+        "matroskamux name=mux ! filesink location=\"" + path.toStdString() + "\" ";
+    if (video)
+        desc += "videotestsrc num-buffers=90 ! video/x-raw,width=64,height=48,framerate=30/1 "
+                "! jpegenc ! mux. ";
+    if (audio)
+        desc += "audiotestsrc wave=silence num-buffers=130 ! audio/x-raw,rate=44100 "
+                "! audioconvert ! mux.";
+    GstElement* p = gst_parse_launch(desc.c_str(), nullptr);
+    if (!p) return {};
+    gst_element_set_state(p, GST_STATE_PLAYING);
+    GstBus* bus = gst_element_get_bus(p);
+    GstMessage* m = gst_bus_timed_pop_filtered(bus, 20 * GST_SECOND,
+        GstMessageType(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    const bool ok = m && GST_MESSAGE_TYPE(m) == GST_MESSAGE_EOS;
+    if (m) gst_message_unref(m);
+    gst_object_unref(bus);
+    gst_element_set_state(p, GST_STATE_NULL);
+    gst_object_unref(p);
+    return ok ? QUrl::fromLocalFile(path).toString() : QString();
+}
+
+} // namespace
+
+TEST(CastHandlerTest, SeeksToTheStartPositionAndReportsTheEnd) {
+    gst_init(nullptr, nullptr);
+    QTemporaryDir dir;
+    const QString url = makeClip(dir);
+    ASSERT_FALSE(url.isEmpty());
+
+    airshow::MediaPipeline pipeline;
+    airshow::CastHandler handler(nullptr);
+    handler.setMediaPipeline(&pipeline);
+
+    int ended = 0;
+    bool failed = true;
+    ASSERT_TRUE(handler.playUrl(url, false, 2.0, [&](bool error) { ++ended; failed = error; }));
+    ASSERT_TRUE(spinUntil([&] { return pipeline.uriStartSeeked(); }));
+    // Counted from the start of the media, not added to the start position twice.
+    ASSERT_TRUE(spinUntil([&] { return handler.mediaPosition() >= 2.0; }));
+    EXPECT_LT(handler.mediaPosition(), 3.5);
+    ASSERT_TRUE(spinUntil([&] { return ended > 0; }));
+    EXPECT_FALSE(failed);
+    EXPECT_EQ(ended, 1);
+    handler.stopStream();
+}
+
+TEST(CastHandlerTest, ReportsAStreamItCannotOpen) {
+    gst_init(nullptr, nullptr);
+    airshow::MediaPipeline pipeline;
+    airshow::CastHandler handler(nullptr);
+    handler.setMediaPipeline(&pipeline);
+
+    int ended = 0;
+    bool failed = false;
+    ASSERT_TRUE(handler.playUrl("file:///nonexistent/clip.mkv", false, 0,
+                                [&](bool error) { ++ended; failed = error; }));
+    ASSERT_TRUE(spinUntil([&] { return ended > 0; }));
+    EXPECT_TRUE(failed);
+}
+
+// DLNA shares the URI pipeline: ending a cast must not stop what DLNA started.
+TEST(CastHandlerTest, LeavesAPipelineSomeoneElseTookOver) {
+    gst_init(nullptr, nullptr);
+    QTemporaryDir dir;
+    const QString url = makeClip(dir);
+    ASSERT_FALSE(url.isEmpty());
+
+    airshow::MediaPipeline pipeline;
+    airshow::CastHandler handler(nullptr);
+    handler.setMediaPipeline(&pipeline);
+    ASSERT_TRUE(handler.playUrl(url, false, 0, [](bool) {}));
+
+    ASSERT_TRUE(pipeline.initUriPipeline(nullptr));
+    pipeline.setUri(url.toStdString());
+    pipeline.playUri();
+    handler.stopStream();
+    EXPECT_LT(handler.mediaPosition(), 0);
+    EXPECT_TRUE(spinUntil([&] { return pipeline.queryPosition() > GST_SECOND; }));
+}
+
+// DLNA is used for music, and Cast can LOAD audio: neither may wait for a picture.
+TEST(CastHandlerTest, PlaysAStreamWithOnlyAudioOrOnlyVideo) {
+    gst_init(nullptr, nullptr);
+    for (const bool video : {false, true}) {
+        QTemporaryDir dir;
+        const QString url = makeClip(dir, video, !video);
+        ASSERT_FALSE(url.isEmpty());
+
+        airshow::MediaPipeline pipeline;
+        airshow::CastHandler handler(nullptr);
+        handler.setMediaPipeline(&pipeline);
+        ASSERT_TRUE(handler.playUrl(url, false, 0, [](bool) {}));
+        EXPECT_TRUE(spinUntil([&] { return handler.mediaPosition() >= 1.0; }))
+            << (video ? "video only" : "audio only");
+        handler.stopStream();
+    }
 }
