@@ -78,7 +78,13 @@ public:
     // Phase 5: URI-based pipeline for DLNA media playback (D-04, D-05)
     // Pipeline: uridecodebin ! [video: videoconvert ! appsink → VideoFrameCallback]
     //                          [audio: audioconvert ! audioresample ! volume ! autoaudiosink]
-    bool initUriPipeline(void* qmlVideoItem);
+    // live: a live stream (a screen mirrored over HTTP, Cast LOAD streamType
+    // LIVE): clock-synced like a file with a 300 ms latency budget, late video
+    // frames (>500 ms) dropped, and the decode buffer bounded to ~1 s. A sender
+    // that streams faster than real time (VLC) is paced by back-pressure, so the
+    // picture can't race ahead of the audio. Not live: plain
+    // clock-synced playback (DLNA, Cast media).
+    bool initUriPipeline(void* qmlVideoItem, bool live = false);
     void setUri(const std::string& uri);
     void playUri();
     void pauseUri();

@@ -602,12 +602,24 @@ bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
 
 // ── Phase 5: URI-based pipeline (uridecodebin) ────────────────────────────────
 
-bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
+bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/, bool live) {
     // D-04, D-05: URI-based pipeline for DLNA media playback.
     // Pipeline: uridecodebin ! [video: videoconvert ! appsink (or fakesink)]
     //                          [audio: audioconvert ! audioresample ! volume ! autoaudiosink]
     // uridecodebin emits pad-added for each decoded stream — pads are connected
     // dynamically via the same pattern as initAppsrcPipeline.
+
+    // Release any previous URI pipeline first. Senders such as VLC re-send LOAD
+    // repeatedly; overwriting m_uriPipeline would leave the old one playing
+    // (overlapping streams, doubled decode load).
+    if (m_uriPipeline) {
+        gst_element_set_state(m_uriPipeline, GST_STATE_NULL);
+        gst_object_unref(m_uriPipeline);
+        m_uriPipeline  = nullptr;
+        m_uriDecodebin = nullptr;
+        m_uriAudioSink = nullptr;
+        m_uriVolume    = nullptr;
+    }
 
     GstElement* pipeline      = gst_pipeline_new("uri-pipeline");
     GstElement* uridecodebin  = gst_element_factory_make("uridecodebin",   "urisrc");
@@ -616,11 +628,50 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
     GstElement* volume        = gst_element_factory_make("volume",         "uri-volume");
     GstElement* audioSink     = makeAudioSink("uri-audiosink");
 
+    // Decoded video waiting for conversion. Not leaky, even when live: a sender
+    // such as VLC streams faster than real time (it only slows when we stop
+    // reading), so the decoder runs ahead of the clock; a leaky queue then keeps a
+    // sparse set of far-future frames and the synced sink waits for each one
+    // (measured: 9 frames in 25 s, vs 586 with a blocking queue). Back-pressure
+    // instead paces the sender through TCP.
+    GstElement* videoQueue   = gst_element_factory_make("queue",         "uri-videoqueue");
     GstElement* videoConvert = gst_element_factory_make("videoconvert",  "uri-videoconvert");
-    GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/false);
+    GstElement* videoSink    = createVideoSink("uri-videosink", /*realtime=*/live);
+    if (live && videoQueue) {
+        g_object_set(videoQueue,
+            "max-size-buffers", 2,
+            "max-size-bytes",   0,
+            "max-size-time",    G_GUINT64_CONSTANT(0),
+            nullptr);
+    }
+    if (live && audioSink) {
+        // Keep audio clock-synced (it paces the stream) but don't let it wait for
+        // preroll: a live stream may have no audio, which would otherwise leave
+        // the pipeline stuck in PAUSED.
+        g_signal_connect(audioSink, "element-added",
+            G_CALLBACK(+[](GstBin*, GstElement* child, gpointer) {
+                if (g_object_class_find_property(G_OBJECT_GET_CLASS(child), "async")) {
+                    g_object_set(child, "async", FALSE, nullptr);
+                }
+            }), nullptr);
+    }
+    if (live && videoSink && uridecodebin) {
+        // Pace video to the stream clock instead of showing frames as they
+        // arrive: a bursty sender (VLC) otherwise makes the picture race ahead of
+        // the audio. Decode + conversion take longer than a frame (the software
+        // decoder alone buffers several frames), so give the pipeline a latency
+        // budget; with none, every frame is "late" at the sink. A realtime sender
+        // that outruns us is caught up by dropping frames more than 500 ms late
+        // (QoS off: upstream skipping is unpredictable); the 1 s decode buffer
+        // bounds the rest.
+        g_object_set(videoSink, "sync", TRUE, "async", FALSE,
+                     "max-lateness", G_GINT64_CONSTANT(500000000), "qos", FALSE, nullptr);
+        g_object_set(uridecodebin, "buffer-duration", G_GINT64_CONSTANT(1000000000), nullptr);
+        gst_pipeline_set_latency(GST_PIPELINE(pipeline), 300 * GST_MSECOND);
+    }
 
     if (!pipeline || !uridecodebin || !audioConvert || !audioResample || !volume || !audioSink ||
-        !videoConvert || !videoSink) {
+        !videoQueue || !videoConvert || !videoSink) {
         g_warning("MediaPipeline::initUriPipeline — failed to create one or more GStreamer elements");
         if (pipeline)      gst_object_unref(pipeline);
         if (uridecodebin)  gst_object_unref(uridecodebin);
@@ -628,6 +679,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
         if (audioResample) gst_object_unref(audioResample);
         if (volume)        gst_object_unref(volume);
         if (audioSink)     gst_object_unref(audioSink);
+        if (videoQueue)    gst_object_unref(videoQueue);
         if (videoConvert)  gst_object_unref(videoConvert);
         if (videoSink)     gst_object_unref(videoSink);
         return false;
@@ -636,7 +688,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
     // Add all elements to pipeline — uridecodebin is not linked to sinks yet;
     // dynamic pads will be linked via pad-added callback
     gst_bin_add_many(GST_BIN(pipeline),
-        uridecodebin, videoConvert, videoSink,
+        uridecodebin, videoQueue, videoConvert, videoSink,
         audioConvert, audioResample, volume, audioSink,
         nullptr);
 
@@ -648,8 +700,8 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
         return false;
     }
 
-    // Pre-link video chain: videoconvert ! videosink
-    if (!gst_element_link(videoConvert, videoSink)) {
+    // Pre-link video chain: queue ! videoconvert ! videosink
+    if (!gst_element_link_many(videoQueue, videoConvert, videoSink, nullptr)) {
         g_warning("MediaPipeline::initUriPipeline — failed to pre-link video chain");
         gst_object_unref(pipeline);
         return false;
@@ -658,10 +710,10 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
     // Connect pad-added signal on uridecodebin to link audio/video pads dynamically.
     // Payload carries the first elements of each branch's pre-linked chain.
     struct UriPadHelper {
-        GstElement* videoConvert;
+        GstElement* videoIn;      // first element of the video chain
         GstElement* audioConvert;
     };
-    auto* padData = new UriPadHelper{videoConvert, audioConvert};
+    auto* padData = new UriPadHelper{videoQueue, audioConvert};
 
     struct UriPadAddedCallback {
         static void callback(GstElement* /*decodebin*/, GstPad* pad, gpointer data) {
@@ -677,7 +729,7 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
             gst_caps_unref(padCaps);
 
             if (g_str_has_prefix(mediaType, "video/")) {
-                GstPad* sinkPad = gst_element_get_static_pad(payload->videoConvert, "sink");
+                GstPad* sinkPad = gst_element_get_static_pad(payload->videoIn, "sink");
                 if (sinkPad && !GST_PAD_IS_LINKED(sinkPad)) {
                     if (gst_pad_link(pad, sinkPad) != GST_PAD_LINK_OK) {
                         g_warning("MediaPipeline::initUriPipeline — video pad-added link failed");
@@ -698,6 +750,28 @@ bool MediaPipeline::initUriPipeline(void* /*qmlVideoItem*/) {
 
     g_signal_connect(uridecodebin, "pad-added",
                      G_CALLBACK(UriPadAddedCallback::callback), padData);
+
+    // Log errors/warnings (unreachable URL, missing decoder, ...) — otherwise a
+    // failing URI pipeline just sits idle with nothing in the log. Sync handler
+    // (see initMiracastPipeline for why not gst_bus_add_watch).
+    if (GstBus* bus = gst_element_get_bus(pipeline)) {
+        gst_bus_set_sync_handler(bus, [](GstBus*, GstMessage* msg, gpointer) -> GstBusSyncReply {
+            const GstMessageType t = GST_MESSAGE_TYPE(msg);
+            if (t == GST_MESSAGE_ERROR || t == GST_MESSAGE_WARNING) {
+                GError* err = nullptr;
+                gchar*  dbg = nullptr;
+                if (t == GST_MESSAGE_ERROR) gst_message_parse_error(msg, &err, &dbg);
+                else                        gst_message_parse_warning(msg, &err, &dbg);
+                g_warning("URI pipeline %s from %s: %s (%s)",
+                          t == GST_MESSAGE_ERROR ? "error" : "warning",
+                          GST_OBJECT_NAME(msg->src), err ? err->message : "?", dbg ? dbg : "");
+                if (err) g_error_free(err);
+                g_free(dbg);
+            }
+            return GST_BUS_DROP;
+        }, nullptr, nullptr);
+        gst_object_unref(bus);
+    }
 
     m_uriPipeline  = pipeline;
     m_uriDecodebin = uridecodebin;
