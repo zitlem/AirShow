@@ -96,6 +96,17 @@ static int raop_cb_video_set_codec(void* /*cls*/, video_codec_t /*codec*/) {
     return 0;
 }
 
+// AirPlay video (HLS) is not supported, but UxPlay serves its control requests
+// and calls these without a null check, so each one needs a stub.
+static void raop_cb_on_video_play(void*, const char*, const float) {}
+static void raop_cb_on_video_scrub(void*, const float) {}
+static void raop_cb_on_video_rate(void*, const float) {}
+static void raop_cb_on_video_stop(void*) {}
+static void raop_cb_on_video_acquire_playback_info(void*, playback_info_t* info) {
+    if (info) info->duration = -1.0;   // "nothing is playing"
+}
+static float raop_cb_on_video_playlist_remove(void*) { return 0.0f; }
+
 static void raop_cb_video_reset(void* /*cls*/, reset_type_t /*reset_type*/) {
     // Called on RTP shutdown / connection reset. Pipeline teardown is handled
     // by onConnectionDestroy(); this stub satisfies UxPlay's unconditional call.
@@ -160,6 +171,12 @@ bool AirPlayHandler::start() {
     callbacks.audio_set_client_volume     = raop_cb_audio_set_client_volume;
     callbacks.video_set_codec             = raop_cb_video_set_codec;
     callbacks.video_reset                 = raop_cb_video_reset;
+    callbacks.on_video_play               = raop_cb_on_video_play;
+    callbacks.on_video_scrub              = raop_cb_on_video_scrub;
+    callbacks.on_video_rate               = raop_cb_on_video_rate;
+    callbacks.on_video_stop               = raop_cb_on_video_stop;
+    callbacks.on_video_acquire_playback_info = raop_cb_on_video_acquire_playback_info;
+    callbacks.on_video_playlist_remove    = raop_cb_on_video_playlist_remove;
     callbacks.conn_feedback               = raop_cb_conn_feedback;
     // PIN pairing (D-05, D-06): set display_pin trampoline if PIN is enabled
     if (m_securityManager && m_securityManager->isPinEnabled()) {
