@@ -1,0 +1,222 @@
+--- a/pairing.h
++++ b/pairing.h
+@@ -47,6 +47,10 @@
+ int pairing_session_get_public_key(pairing_session_t *session, unsigned char ecdh_key[X25519_KEY_SIZE]);
+ int random_pin();
+ int pairing_session_get_signature(pairing_session_t *session, unsigned char signature[PAIRING_SIG_SIZE]);
++/* True once pair-verify has checked the client's signature. */
++int pairing_session_is_verified(pairing_session_t *session);
++/* True if this session completed PIN pairing for this Ed25519 key. */
++int pairing_session_pin_paired_with(pairing_session_t *session, const unsigned char *ed_key);
+ int pairing_session_finish(pairing_session_t *session, const unsigned char signature[PAIRING_SIG_SIZE]);
+ void pairing_session_destroy(pairing_session_t *session);
+ 
+--- a/pairing.c
++++ b/pairing.c
+@@ -34,6 +34,7 @@
+     unsigned char verifier[SRP_VERIFIER_SIZE];
+     unsigned char session_key[SRP_SESSION_KEY_SIZE];
+     unsigned char private_key[SRP_PRIVATE_KEY_SIZE];
++    bool proof_verified;   /* the client has proved that it knows the PIN */
+ } srp_t;
+ 
+ struct pairing_s {
+@@ -557,6 +558,9 @@
+                     int len_A, unsigned char *proof, int client_proof_len, int proof_len) {
+     int authenticated  = 0;
+     const unsigned char *B =  NULL;
++    if (!session->srp) {
++        return -1;   /* proof sent before pair-setup-pin was started */
++    }
+     const unsigned char *b = session->srp->private_key;
+     int len_b = SRP_PRIVATE_KEY_SIZE;
+     int len_B = 0;
+@@ -570,6 +574,9 @@
+                                                     A, len_A,
+                                                     b, len_b,
+                                                     &B, &len_B, NULL, NULL, 1);
++    if (!verifier) {
++        return -1;
++    }
+ 
+     srp_verifier_verify_session(verifier, proof, &M2);
+     authenticated = srp_verifier_is_authenticated(verifier);
+@@ -585,6 +592,7 @@
+         return -2;
+     }
+     memcpy(session->srp->session_key, session_key, len_K);
++    session->srp->proof_verified = true;
+     memcpy(proof, M2, proof_len);
+     srp_verifier_delete(verifier);
+     return 0;
+@@ -597,6 +605,10 @@
+     unsigned char pk[ED25519_KEY_SIZE] = {0};
+     /* decrypt client epk to get client pk, authenticate with auth_tag*/ 
+ 
++    if (!session->srp || !session->srp->proof_verified) {
++        return -1;   /* without this the session key is all zeroes */
++    }
++
+     const char *salt = "Pair-Setup-AES-Key";
+     sha_ctx_t *ctx = sha_init();
+     sha_update(ctx, (const unsigned char *) salt, strlen(salt));
+@@ -654,3 +666,16 @@
+     *pk64 = (char *) calloc(len64, sizeof(char));
+     pk_to_base64(pk, ED25519_KEY_SIZE, *pk64, len64);
+ }
++
++int
++pairing_session_is_verified(pairing_session_t *session)
++{
++    return session && session->status == STATUS_FINISHED;
++}
++
++int
++pairing_session_pin_paired_with(pairing_session_t *session, const unsigned char *ed_key)
++{
++    return session && session->pair_setup &&
++           !memcmp(session->client_pk, ed_key, ED25519_KEY_SIZE);
++}
+--- a/raop_handlers.h
++++ b/raop_handlers.h
+@@ -291,6 +291,9 @@
+         data_is_plist = (strstr(header_str,"apple-binary-plist") != NULL);
+         free(header_str);
+     }
++    if (!raop->use_pin) {
++        goto authentication_failed;
++    }
+     if (!data_is_plist) {
+         logger_log(raop->logger, LOGGER_INFO, "did not receive expected plist from client, request_datalen = %d",
+                   request_datalen);
+@@ -363,6 +366,12 @@
+             logger_log(raop->logger, LOGGER_DEBUG, "client SRP6a proof <M> :\n%s", str);	    
+             free (str);
+         }
++        if (client_proof_len != 20) {   /* SHA-1 proof; also bounds the copy */
++            free (client_proof);
++            free (client_pk);
++            plist_free(req_root_node);
++            goto authentication_failed;
++        }
+         memcpy(proof, client_proof, (int) client_proof_len);
+         free (client_proof);
+         int ret = srp_validate_proof(conn->session, raop->pairing, (const unsigned char *) client_pk,
+@@ -405,6 +414,12 @@
+             free (str);
+         }
+ 
++        if (client_epk_len != ED25519_KEY_SIZE || client_authtag_len != GCM_AUTHTAG_SIZE) {
++            free (client_authtag);
++            free (client_epk);
++            plist_free(req_root_node);
++            goto authentication_failed;
++        }
+         memcpy(epk, client_epk, ED25519_KEY_SIZE);
+         memcpy(authtag, client_authtag, GCM_AUTHTAG_SIZE);
+         free (client_authtag);
+@@ -450,7 +465,9 @@
+     }
+ 
+     pairing_get_public_key(raop->pairing, public_key);
+-    pairing_session_set_setup_status(conn->session);
++    if (!raop->use_pin) {
++        pairing_session_set_setup_status(conn->session);
++    }
+ 
+     *response_data = calloc(1, sizeof(public_key));
+     if (*response_data) {
+@@ -466,14 +483,8 @@
+                         char **response_data, int *response_datalen)
+ {
+     raop_t *raop = conn->raop;
+-    bool register_check = false;  
+-    if (pairing_session_check_handshake_status(conn->session)) {
+-        if (raop->use_pin) {
+-            pairing_session_set_setup_status(conn->session);
+-            register_check = true;
+-        } else {
+-            return;
+-        }
++    if (!raop->use_pin && pairing_session_check_handshake_status(conn->session)) {
++        return;
+     }
+     unsigned char public_key[X25519_KEY_SIZE];
+     unsigned char signature[PAIRING_SIG_SIZE];
+@@ -491,6 +502,20 @@
+             logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+             return;
+         }
++        if (raop->use_pin) {
++            /* Only a key that entered the PIN, now or earlier, may continue. */
++            const unsigned char *pk = data + 4 + X25519_KEY_SIZE;
++            bool allowed = pairing_session_pin_paired_with(conn->session, pk);
++            if (!allowed && raop->callbacks.check_register) {
++                char *pk64 = NULL;
++                ed25519_pk_to_base64(pk, &pk64);
++                allowed = raop->callbacks.check_register(raop->callbacks.cls, pk64);
++                free (pk64);
++            }
++            if (!allowed) {
++                return;
++            }
++        }
+         /* We can fall through these errors, the result will just be garbage... */
+         if (pairing_session_handshake(conn->session, data + 4, data + 4 + X25519_KEY_SIZE)) {
+             logger_log(raop->logger, LOGGER_ERR, "Error initializing pair-verify handshake");
+@@ -501,20 +526,6 @@
+         if (pairing_session_get_signature(conn->session, signature)) {
+             logger_log(raop->logger, LOGGER_ERR, "Error getting ED25519 signature");
+         }
+-        if (register_check) {
+-            bool registered_client = true;
+-            if (raop->callbacks.check_register) {
+-                const unsigned char *pk = data + 4 + X25519_KEY_SIZE;
+-                char *pk64 = NULL;
+-                ed25519_pk_to_base64(pk, &pk64);
+-                registered_client = raop->callbacks.check_register(raop->callbacks.cls, pk64);
+-                free (pk64);
+-            }
+-
+-            if (!registered_client) {
+-                return;
+-            }
+-        }
+         *response_data = calloc(1, sizeof(public_key) + sizeof(signature));
+         if (*response_data) {
+             http_response_add_header(response, "Content-Type", "application/octet-stream");
+@@ -614,6 +625,12 @@
+         }
+     }
+ 
++    if (raop->use_pin && !pairing_session_is_verified(conn->session)) {
++        logger_log(raop->logger, LOGGER_INFO, "SETUP refused: client has not paired with the PIN");
++        http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++        return;
++    }
++
+     // Parsing bplist
+     plist_t req_root_node = NULL;
+     plist_from_bin(data, data_len, &req_root_node);
+--- a/http_handlers.h
++++ b/http_handlers.h
+@@ -111,7 +111,8 @@
+     float scrub_position = 0.0f;
+     if (data) {
+         data++;
+-        const char *position = strstr(data, "=") + 1;
++        const char *position = strchr(data, '=');
++        position = position ? position + 1 : "";
+         char *end = NULL;
+         double value = strtod(position, &end);
+         if (end && end != position) {
+@@ -134,7 +135,8 @@
+     float rate_value = 0.0f;
+     if (data) {
+         data++;
+-        const char *rate = strstr(data, "=") + 1;
++        const char *rate = strchr(data, '=');
++        rate = rate ? rate + 1 : "";
+         char *end = NULL;
+         float value = strtof(rate, &end);
+         if (end && end != rate) {
