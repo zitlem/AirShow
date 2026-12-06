@@ -183,7 +183,9 @@ AirShow includes three security layers:
    airshow --forget-remembered all
    ```
 
-   They act on the settings of the user who runs them. For a kiosk unit running as another user, run them as that user, e.g. `sudo runuser -u kiosk -- airshow --list-remembered`.
+   `--approval known-only` makes a run admit only remembered devices and reject all others without a prompt; `--approval prompt` always asks about devices that aren't remembered.
+
+   The remembered-device commands act on the settings of the user who runs them. For a kiosk unit running as another user, run them as that user, e.g. `sudo runuser -u kiosk -- airshow --list-remembered`.
 2. **PIN Pairing** --- optional 4-digit PIN displayed on the receiver. Devices must enter the correct PIN to connect.
 3. **LAN-Only Filter** --- connections from non-RFC1918 IPs are rejected. VPN interfaces are excluded from listener binding.
 

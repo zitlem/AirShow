@@ -5,6 +5,7 @@
 #include <QStandardPaths>
 #include <QNetworkInterface>
 #include <QTextStream>
+#include <optional>
 #include <gst/gst.h>
 #include "pipeline/MediaPipeline.h"
 #include "ui/ReceiverWindow.h"
@@ -224,6 +225,13 @@ int main(int argc, char* argv[]) {
     // Read by qml/main.qml; declared here so the parser accepts it
     parser.addOption({QStringLiteral("windowed"),
                       QStringLiteral("Run in a normal window instead of full screen.")});
+    const QCommandLineOption approvalOption(
+        QStringList{QStringLiteral("approval")},
+        QStringLiteral("How to handle devices that aren't remembered, for this run: 'prompt' "
+                       "asks (and remembers approved devices), 'known-only' rejects them "
+                       "without asking. Default: the requireApproval setting decides."),
+        QStringLiteral("prompt|known-only"));
+    parser.addOption(approvalOption);
     // Handled at the top of main(); listed here for --help
     parser.addOption(QCommandLineOption(
         QStringList{QStringLiteral("list-remembered")},
@@ -236,6 +244,19 @@ int main(int argc, char* argv[]) {
         QStringLiteral("device|all")));
     parser.process(app);
 
+    std::optional<airshow::SecurityManager::ApprovalMode> approvalMode;
+    if (parser.isSet(approvalOption)) {
+        const QString mode = parser.value(approvalOption);
+        if (mode == QLatin1String("prompt")) {
+            approvalMode = airshow::SecurityManager::ApprovalMode::Prompt;
+        } else if (mode == QLatin1String("known-only")) {
+            approvalMode = airshow::SecurityManager::ApprovalMode::KnownOnly;
+        } else {
+            qCritical("--approval: '%s' is not 'prompt' or 'known-only'", qPrintable(mode));
+            return 2;
+        }
+    }
+
 #ifndef _WIN32
     quitOnSignals(app);
 #endif
@@ -245,6 +266,11 @@ int main(int argc, char* argv[]) {
     // Phase 7: SecurityManager — must outlive all protocol handlers.
     // Constructed after AppSettings (dependency injection) and before any handler.
     airshow::SecurityManager securityManager(settings);
+    if (approvalMode) {
+        securityManager.setApprovalMode(*approvalMode);
+        qInfo("Approval: %s", *approvalMode == airshow::SecurityManager::ApprovalMode::KnownOnly
+                                  ? "known devices only" : "prompt for new devices");
+    }
 
     // Windows firewall rules — first launch only (D-12/D-13/D-14)
     if (settings.isFirstLaunch()) {
