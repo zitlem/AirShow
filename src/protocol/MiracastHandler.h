@@ -79,6 +79,12 @@ public:
     // Same pattern as MediaPipeline::setQmlVideoItem() used by Cast.
     void        setQmlVideoItem(void* item);
 
+    // Identifier under which a source's approval is remembered (SecurityManager
+    // trusted devices): the MS-MICE Source ID (stable per Windows device), else
+    // the IP address. Public for tests.
+    static QString approvalIdentifier(const QString& miceSourceId,
+                                      const QHostAddress& address);
+
     // WFD M3 capability response body (public so tests can verify exact format).
     // Source: lazycast d2.py (verified against WFD spec v2.1 field definitions).
     // IMPORTANT: wfd_content_protection MUST be "none" — see RESEARCH.md Pitfall 6.
