@@ -135,6 +135,8 @@ private:
     // TCP accumulation buffer (never blocking — state machine per Pitfall 6)
     QByteArray m_buffer;
     ReadState  m_readState    = ReadState::READING_HEADER;
+    // Largest CastMessage accepted (Chromium/openscreen use 64 KiB)
+    static constexpr uint32_t kMaxMessageSize = 65536;
     uint32_t   m_expectedLen  = 0;
 
     // Application state

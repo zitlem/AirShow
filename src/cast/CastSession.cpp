@@ -98,16 +98,24 @@ void CastSession::onReadyRead() {
             uint32_t lenBe;
             std::memcpy(&lenBe, m_buffer.constData(), 4);
             m_expectedLen = qFromBigEndian<uint32_t>(lenBe);
+            if (m_expectedLen > kMaxMessageSize) {
+                // Nothing legitimate is this large; don't buffer it (pre-auth, per peer)
+                qWarning("CastSession: message length %u exceeds %u — closing connection",
+                         m_expectedLen, kMaxMessageSize);
+                m_buffer.clear();
+                m_socket->abort();
+                return;
+            }
             m_buffer.remove(0, 4);
             m_readState = ReadState::READING_PAYLOAD;
         }
 
         if (m_readState == ReadState::READING_PAYLOAD) {
-            if (static_cast<uint32_t>(m_buffer.size()) < m_expectedLen) break;
+            if (m_buffer.size() < static_cast<qsizetype>(m_expectedLen)) break;
 
             // Extract exactly the expected payload bytes
-            QByteArray payload = m_buffer.left(static_cast<int>(m_expectedLen));
-            m_buffer.remove(0, static_cast<int>(m_expectedLen));
+            QByteArray payload = m_buffer.left(static_cast<qsizetype>(m_expectedLen));
+            m_buffer.remove(0, static_cast<qsizetype>(m_expectedLen));
             m_readState = ReadState::READING_HEADER;
 
             // Parse the protobuf CastMessage
