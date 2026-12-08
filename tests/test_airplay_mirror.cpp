@@ -108,7 +108,7 @@ TEST(MirrorStream, H264NegativeSpsSizeDropsTheConnection) {
 
 TEST(MirrorStream, H264PpsSizeBeyondThePayloadDropsTheConnection) {
     Mirror m;
-    EXPECT_TRUE(m.dropsConnection(32, 0x01, h264Config(4, 0x7000, 32)));
+    EXPECT_TRUE(m.dropsConnection(32, 0x01, h264Config(4, 500, 32)));
 }
 
 TEST(MirrorStream, HevcVpsSizeBeyondThePayloadDropsTheConnection) {
