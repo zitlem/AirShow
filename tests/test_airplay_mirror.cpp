@@ -11,6 +11,10 @@
 #include <cstring>
 #include <vector>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
+
 extern "C" {
 #include "logger.h"
 #include "raop.h"
@@ -129,6 +133,12 @@ TEST(MirrorStream, WellFormedPacketKeepsTheConnection) {
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // The test drives raop_ntp / raop_rtp_mirror directly, bypassing raop_init (which is
+    // what starts Winsock); without this their sockets fail and Mirror() dereferences null.
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
     QCoreApplication app(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
