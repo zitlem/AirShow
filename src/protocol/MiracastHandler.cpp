@@ -841,9 +841,20 @@ bool MiracastHandler::parseNextRtspMessage(RtspMessage& msg) {
     // This function parses one complete message from m_rtspBuffer.
 
     // Find end of headers
-    const int headerEnd = m_rtspBuffer.indexOf("\r\n\r\n");
+    const qsizetype headerEnd = m_rtspBuffer.indexOf("\r\n\r\n");
     if (headerEnd < 0) {
+        if (m_rtspBuffer.size() > kMaxRtspHeaderSize) {
+            qWarning("Miracast: RTSP headers exceed %lld bytes — closing session",
+                     static_cast<long long>(kMaxRtspHeaderSize));
+            teardown();
+        }
         return false;  // Incomplete headers
+    }
+    if (headerEnd > kMaxRtspHeaderSize) {
+        qWarning("Miracast: RTSP headers exceed %lld bytes — closing session",
+                 static_cast<long long>(kMaxRtspHeaderSize));
+        teardown();
+        return false;
     }
 
     const QByteArray headerBlock = m_rtspBuffer.left(headerEnd);
@@ -884,7 +895,15 @@ bool MiracastHandler::parseNextRtspMessage(RtspMessage& msg) {
         if (key == QStringLiteral("cseq")) {
             msg.cseq = value.toInt();
         } else if (key == QStringLiteral("content-length")) {
-            msg.contentLength = value.toInt();
+            bool ok = false;
+            const qlonglong len = value.toLongLong(&ok);
+            if (!ok || len < 0 || len > kMaxRtspBodySize) {
+                qWarning("Miracast: invalid RTSP Content-Length '%s' — closing session",
+                         qPrintable(value.left(32)));
+                teardown();
+                return false;
+            }
+            msg.contentLength = static_cast<int>(len);
         } else if (key == QStringLiteral("content-type")) {
             msg.contentType = value;
         } else if (key == QStringLiteral("session")) {
@@ -893,7 +912,7 @@ bool MiracastHandler::parseNextRtspMessage(RtspMessage& msg) {
     }
 
     // Check if body is complete
-    const int messageEnd = headerEnd + 4 + msg.contentLength;
+    const qsizetype messageEnd = headerEnd + 4 + static_cast<qsizetype>(msg.contentLength);
     if (m_rtspBuffer.size() < messageEnd) {
         return false;  // Body incomplete
     }

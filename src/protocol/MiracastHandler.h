@@ -172,6 +172,10 @@ private:
         QByteArray body;
         bool    isRequest{false};
     };
+    // A malformed message (bad Content-Length, oversized headers) ends the
+    // session via teardown() and returns false.
+    static constexpr qsizetype kMaxRtspHeaderSize = 8 * 1024;
+    static constexpr qsizetype kMaxRtspBodySize   = 64 * 1024;
     bool parseNextRtspMessage(RtspMessage& msg);
     void handleRtspRequest(const RtspMessage& msg);
     void handleRtspResponse(const RtspMessage& msg);
