@@ -158,6 +158,18 @@ if(WIN32)
 endif()
 gtest_discover_tests(test_airplay_pairing PROPERTIES TIMEOUT 60)
 
+add_executable(test_airplay_mirror test_airplay_mirror.cpp)
+target_include_directories(test_airplay_mirror PRIVATE ${UXPLAY_LIB_DIR})
+target_link_libraries(test_airplay_mirror PRIVATE
+  GTest::gtest
+  Qt6::Core Qt6::Network
+  airplay PkgConfig::PLIST OpenSSL::SSL OpenSSL::Crypto
+)
+if(WIN32)
+  target_link_libraries(test_airplay_mirror PRIVATE ws2_32)
+endif()
+gtest_discover_tests(test_airplay_mirror PROPERTIES TIMEOUT 60)
+
 add_executable(test_dlna
   test_dlna.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/DlnaHandler.cpp

@@ -107,24 +107,29 @@ endif()
 # STATUS_ILLEGAL_INSTRUCTION (0xC000001D) on CPUs without it (issue #2).
 set(NO_MARCH_NATIVE ON CACHE BOOL "Do not build UxPlay with -march=native" FORCE)
 # UxPlay is built from a patched copy, so the submodule stays pristine. The patch
-# makes PIN pairing enforceable and bounds-checks the pairing requests.
+# patches make PIN pairing enforceable, bounds-check the pairing requests and
+# bound the sizes in the mirror stream header.
 set(UXPLAY_LIB_DIR "${CMAKE_BINARY_DIR}/uxplay-lib")
-set(UXPLAY_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-pin-hardening.patch")
+set(UXPLAY_PATCHES
+  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-pin-hardening.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-mirror-payload-bounds.patch")
 file(GLOB_RECURSE UXPLAY_LIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/uxplay/lib/*")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${UXPLAY_PATCH} ${UXPLAY_LIB_SOURCES})
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${UXPLAY_PATCHES} ${UXPLAY_LIB_SOURCES})
 find_package(Git REQUIRED)
 file(REMOVE_RECURSE "${UXPLAY_LIB_DIR}")
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/vendor/uxplay/lib/" DESTINATION "${UXPLAY_LIB_DIR}")
 # GIT_CEILING_DIRECTORIES: otherwise git finds the AirShow repository and silently
 # skips files outside it.
-execute_process(
-  COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${CMAKE_BINARY_DIR}"
-          ${GIT_EXECUTABLE} apply --ignore-whitespace -p1 "${UXPLAY_PATCH}"
-  WORKING_DIRECTORY "${UXPLAY_LIB_DIR}"
-  RESULT_VARIABLE _uxplay_patch_result)
-if(NOT _uxplay_patch_result EQUAL 0)
-  message(FATAL_ERROR "Could not apply ${UXPLAY_PATCH} to vendor/uxplay")
-endif()
+foreach(_patch IN LISTS UXPLAY_PATCHES)
+  execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${CMAKE_BINARY_DIR}"
+            ${GIT_EXECUTABLE} apply --ignore-whitespace -p1 "${_patch}"
+    WORKING_DIRECTORY "${UXPLAY_LIB_DIR}"
+    RESULT_VARIABLE _uxplay_patch_result)
+  if(NOT _uxplay_patch_result EQUAL 0)
+    message(FATAL_ERROR "Could not apply ${_patch} to vendor/uxplay")
+  endif()
+endforeach()
 add_subdirectory("${UXPLAY_LIB_DIR}/llhttp" "${CMAKE_BINARY_DIR}/uxplay-build/llhttp")
 add_subdirectory("${UXPLAY_LIB_DIR}/playfair" "${CMAKE_BINARY_DIR}/uxplay-build/playfair")
 add_subdirectory("${UXPLAY_LIB_DIR}" "${CMAKE_BINARY_DIR}/uxplay-build/lib")
