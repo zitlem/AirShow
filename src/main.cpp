@@ -382,6 +382,9 @@ int main(int argc, char* argv[]) {
     int result = app.exec();
     webInterface.stop();
     protocolManager.stopAll();
+    // No pipeline may deliver frames once the window's video item is gone
+    pipeline.setVideoFrameCallback(nullptr);
+    pipeline.stop();
     discovery.stop();
     upnpAdvertiser.stop();
     return result;
