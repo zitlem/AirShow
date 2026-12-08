@@ -112,7 +112,8 @@ set(NO_MARCH_NATIVE ON CACHE BOOL "Do not build UxPlay with -march=native" FORCE
 set(UXPLAY_LIB_DIR "${CMAKE_BINARY_DIR}/uxplay-lib")
 set(UXPLAY_PATCHES
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-pin-hardening.patch"
-  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-mirror-payload-bounds.patch")
+  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-mirror-payload-bounds.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/patches/uxplay-null-checks.patch")
 file(GLOB_RECURSE UXPLAY_LIB_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/uxplay/lib/*")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${UXPLAY_PATCHES} ${UXPLAY_LIB_SOURCES})
 find_package(Git REQUIRED)
