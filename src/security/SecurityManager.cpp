@@ -16,6 +16,7 @@
 #include <QMetaObject>
 #include <QSemaphore>
 #include <QUuid>
+#include <algorithm>
 
 namespace airshow {
 
@@ -137,6 +138,7 @@ bool SecurityManager::checkConnection(const QString& deviceName,
     if (isTrusted(deviceIdentifier)) {
         return true;
     }
+    if (m_stopping) return false;
 
     // Slow path: create per-request struct and emit requestApproval on Qt thread
     auto req = std::make_shared<ApprovalRequest>();
@@ -152,7 +154,10 @@ bool SecurityManager::checkConnection(const QString& deviceName,
     }, Qt::QueuedConnection);
 
     // Block calling thread until resolveApproval() releases or timeout fires
-    bool acquired = req->semaphore.tryAcquire(1, m_approvalTimeoutMs);
+    // (in short slices, so beginShutdown() releases the caller promptly)
+    bool acquired = false;
+    for (int waited = 0; !acquired && !m_stopping && waited < m_approvalTimeoutMs; waited += 100)
+        acquired = req->semaphore.tryAcquire(1, std::min(100, m_approvalTimeoutMs - waited));
     return acquired && req->approved;
 }
 

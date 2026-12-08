@@ -72,6 +72,7 @@ private:
         std::vector<bool>       have;
         int                     received = 0;
         bool                    keyFrame = false;
+        size_t                  bytes    = 0;   // memory charged against the stream's budget
         bool complete() const { return maxPacketId >= 0 && received == maxPacketId + 1; }
     };
 

@@ -379,9 +379,18 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // From here protocol threads must not block on a prompt: handler teardown
+    // joins them (AirPlay's httpd thread waits in checkConnection()).
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
+        securityManager.beginShutdown();
+    });
     int result = app.exec();
+    securityManager.beginShutdown();
     webInterface.stop();
     protocolManager.stopAll();
+    // No pipeline may deliver frames once the window's video item is gone
+    pipeline.setVideoFrameCallback(nullptr);
+    pipeline.stop();
     discovery.stop();
     upnpAdvertiser.stop();
     return result;

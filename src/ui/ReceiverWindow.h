@@ -10,7 +10,10 @@ class ConnectionBridge;
 class ReceiverWindow {
 public:
     explicit ReceiverWindow(MediaPipeline& pipeline, AppSettings& settings);
-    ~ReceiverWindow() = default;
+    // Stops the pipeline and detaches the frame callback before the QML scene
+    // (and its VideoFrameSink) is destroyed: GStreamer threads must not deliver
+    // frames into freed items.
+    ~ReceiverWindow();
 
     // Load QML, retrieve GstGLVideoItem, wire pipeline
     bool load();

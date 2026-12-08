@@ -15,6 +15,13 @@ namespace airshow {
 ReceiverWindow::ReceiverWindow(MediaPipeline& pipeline, AppSettings& settings)
     : m_pipeline(pipeline), m_settings(settings) {}
 
+ReceiverWindow::~ReceiverWindow() {
+    m_pipeline.setVideoFrameCallback(nullptr);
+    m_pipeline.setQmlVideoItem(nullptr);
+    // Setting the pipelines to NULL waits for their streaming threads to finish
+    m_pipeline.stop();
+}
+
 bool ReceiverWindow::load() {
     // VideoFrameSink is a C++ QML_ELEMENT registered in the AirShow module.
     // No GStreamer preloading needed (we use appsink, not qml6glsink).

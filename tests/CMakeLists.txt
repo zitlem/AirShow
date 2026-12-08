@@ -283,3 +283,21 @@ target_link_libraries(test_security PRIVATE
 )
 
 gtest_discover_tests(test_security TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
+
+# Security hardening — AirShow framing/approval, Cast Streaming memory bounds,
+# shutdown release of blocked approvals.
+add_executable(test_security_hardening
+  test_security_hardening.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/AirShowHandler.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingOffer.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingReceiver.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
+  ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
+  ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
+)
+target_include_directories(test_security_hardening PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_security_hardening PRIVATE
+  GTest::gtest_main
+  Qt6::Core Qt6::Gui Qt6::Network PkgConfig::GST OpenSSL::SSL OpenSSL::Crypto)
+gtest_discover_tests(test_security_hardening TEST_SUFFIX "" PROPERTIES TIMEOUT 60)

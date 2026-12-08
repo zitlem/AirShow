@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -65,6 +66,11 @@ public:
                              const QString& protocol,
                              const QString& deviceIdentifier);
 
+    // The application is quitting: checkConnection() returns false at once and
+    // wakes any thread already waiting in it (within ~100 ms), so joining a
+    // protocol thread at shutdown never waits out an approval prompt. Any thread.
+    void beginShutdown() { m_stopping = true; }
+
     // --- Asynchronous approval (non-blocking) ------------------------------
     //
     // For Cast which runs entirely on the Qt main thread (RESEARCH.md Pitfall 1).
@@ -126,6 +132,7 @@ private:
 
     AppSettings& m_settings;
     int          m_approvalTimeoutMs{15000};
+    std::atomic<bool> m_stopping{false};
 
     // Both maps are Qt-thread-only (accessed only inside invokeMethod lambdas
     // and resolveApproval). The semaphore in each ApprovalRequest acts as the
