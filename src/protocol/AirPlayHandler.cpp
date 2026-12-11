@@ -386,12 +386,29 @@ void AirPlayHandler::onAudioGetFormat(unsigned char* ct, unsigned short* /*spf*/
         return;
     }
 
-    // ct byte: 0x20 = ALAC, 0x80+ = AAC-ELD
-    if (*ct == 0x20) {
-        m_pipeline->setAudioCaps("audio/x-alac,channels=2,rate=44100,samplesize=16");
-    } else {
-        // AAC-ELD or other AAC variant
-        m_pipeline->setAudioCaps("audio/mpeg,mpegversion=4,stream-format=raw,channels=2,rate=44100");
+    // UxPlay ct values: 1 = LPCM, 2 = ALAC, 4 = AAC-LC, 8 = AAC-ELD
+    switch (*ct) {
+    case 1:
+        m_pipeline->setAudioCaps(
+            "audio/x-raw,rate=(int)44100,channels=(int)2,format=S16LE,layout=interleaved");
+        break;
+    case 2:
+        m_pipeline->setAudioCaps(
+            "audio/x-alac,mpegversion=(int)4,channels=(int)2,rate=(int)44100,"
+            "stream-format=raw,codec_data=(buffer)"
+            "00000024616c616300000000000001600010280a0e0200ff00000000000000000000ac44");
+        break;
+    case 4:
+        m_pipeline->setAudioCaps(
+            "audio/mpeg,mpegversion=(int)4,channels=(int)2,rate=(int)44100,"
+            "stream-format=raw,codec_data=(buffer)1210");
+        break;
+    case 8:
+    default:
+        m_pipeline->setAudioCaps(
+            "audio/mpeg,mpegversion=(int)4,channels=(int)2,rate=(int)44100,"
+            "stream-format=raw,codec_data=(buffer)f8e85000");
+        break;
     }
     m_audioCapsSet = true;
 }
