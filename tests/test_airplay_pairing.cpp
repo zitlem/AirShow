@@ -370,6 +370,19 @@ TEST(AirPlayPairingTest, ConfirmStepNeedsThePinProof) {
     EXPECT_EQ(pinConfirm(c, std::string(40, '\0'), identity).status, 470);
 }
 
+// The SRP verifier is a big number that loses its leading zero bytes (about
+// one pairing in 256); such a start used to be refused with 470. 2000 starts
+// make that all but certain to occur if the bug is there.
+TEST(AirPlayPairingTest, PinStartNeverFailsOnShortVerifier) {
+    Server server(true);
+    int failures = 0;
+    for (int i = 0; i < 2000; ++i) {
+        Client c(server);
+        if (pinStart(c).status != 200) ++failures;
+    }
+    EXPECT_EQ(failures, 0);
+}
+
 TEST(AirPlayPairingTest, OversizedFieldsAreRejected) {
     Server server(true);
     Client c(server);

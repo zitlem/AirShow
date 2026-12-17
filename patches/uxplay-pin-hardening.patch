@@ -21,7 +21,39 @@
  } srp_t;
  
  struct pairing_s {
-@@ -557,6 +558,9 @@
+@@ -523,14 +524,23 @@
+     unsigned char * srp_v = NULL;
+     int len_b = SRP_PRIVATE_KEY_SIZE;
+     int len_B = 0;
+-    int len_s = 0;
+-    int len_v = 0;
+-    srp_create_salted_verification_key(SRP_SHA, SRP_NG, device_id,
+-                                       (const unsigned char *) pin, strlen (pin),
+-                                       (const unsigned char **) &srp_s, &len_s,
+-                                       (const unsigned char **) &srp_v, &len_v,
+-                                       NULL, NULL);
+-    if (len_s != SRP_SALT_SIZE || len_v != SRP_VERIFIER_SIZE) {
++    /* Salt and verifier are big numbers: their leading zero bytes are not
++     * returned, so either is shorter than its fixed size about once in 256
++     * times. The salt is hashed without padding, so it cannot be padded after
++     * the fact: draw a new pair instead of failing that pairing. */
++    int len_s = 0, len_v = 0;
++    for (int attempt = 0; attempt < 32; ++attempt) {
++        srp_create_salted_verification_key(SRP_SHA, SRP_NG, device_id,
++                                           (const unsigned char *) pin, strlen (pin),
++                                           (const unsigned char **) &srp_s, &len_s,
++                                           (const unsigned char **) &srp_v, &len_v,
++                                           NULL, NULL);
++        if (len_s == SRP_SALT_SIZE && len_v == SRP_VERIFIER_SIZE) break;
++        free(srp_s);
++        free(srp_v);
++        srp_s = srp_v = NULL;
++    }
++    if (!srp_s || !srp_v) {
+         return -3;
+     }
+ 
+@@ -557,6 +567,9 @@
                      int len_A, unsigned char *proof, int client_proof_len, int proof_len) {
      int authenticated  = 0;
      const unsigned char *B =  NULL;
@@ -31,7 +63,7 @@
      const unsigned char *b = session->srp->private_key;
      int len_b = SRP_PRIVATE_KEY_SIZE;
      int len_B = 0;
-@@ -570,6 +574,9 @@
+@@ -570,6 +583,9 @@
                                                      A, len_A,
                                                      b, len_b,
                                                      &B, &len_B, NULL, NULL, 1);
@@ -41,7 +73,7 @@
  
      srp_verifier_verify_session(verifier, proof, &M2);
      authenticated = srp_verifier_is_authenticated(verifier);
-@@ -585,6 +592,7 @@
+@@ -585,6 +601,7 @@
          return -2;
      }
      memcpy(session->srp->session_key, session_key, len_K);
@@ -49,7 +81,7 @@
      memcpy(proof, M2, proof_len);
      srp_verifier_delete(verifier);
      return 0;
-@@ -597,6 +605,10 @@
+@@ -597,6 +614,10 @@
      unsigned char pk[ED25519_KEY_SIZE] = {0};
      /* decrypt client epk to get client pk, authenticate with auth_tag*/ 
  
@@ -60,7 +92,7 @@
      const char *salt = "Pair-Setup-AES-Key";
      sha_ctx_t *ctx = sha_init();
      sha_update(ctx, (const unsigned char *) salt, strlen(salt));
-@@ -654,3 +666,16 @@
+@@ -654,3 +675,16 @@
      *pk64 = (char *) calloc(len64, sizeof(char));
      pk_to_base64(pk, ED25519_KEY_SIZE, *pk64, len64);
  }
