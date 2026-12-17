@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <map>
 #include <set>
 #include <string>
 
@@ -370,17 +371,23 @@ TEST(AirPlayPairingTest, ConfirmStepNeedsThePinProof) {
     EXPECT_EQ(pinConfirm(c, std::string(40, '\0'), identity).status, 470);
 }
 
-// The SRP verifier is a big number that loses its leading zero bytes (about
-// one pairing in 256); such a start used to be refused with 470. 2000 starts
-// make that all but certain to occur if the bug is there.
+// The SRP salt and verifier are big numbers that lose their leading zero bytes
+// (about one pairing in 256 each); such a start used to be refused with 470.
+// 2000 starts make that all but certain to occur if the bug is there. They share
+// one connection (every start replaces the session's SRP state): opening 2000
+// sockets in a row is what made this flaky on the macOS runner.
 TEST(AirPlayPairingTest, PinStartNeverFailsOnShortVerifier) {
     Server server(true);
-    int failures = 0;
+    Client c(server);
+    std::map<int, int> failures;   // status -> count
     for (int i = 0; i < 2000; ++i) {
-        Client c(server);
-        if (pinStart(c).status != 200) ++failures;
+        const int status = pinStart(c).status;
+        if (status != 200) ++failures[status];
     }
-    EXPECT_EQ(failures, 0);
+    std::string seen;
+    for (const auto& [status, count] : failures)
+        seen += " status " + std::to_string(status) + " x" + std::to_string(count);
+    EXPECT_TRUE(failures.empty()) << "pair-setup-pin start refused:" << seen;
 }
 
 TEST(AirPlayPairingTest, OversizedFieldsAreRejected) {
