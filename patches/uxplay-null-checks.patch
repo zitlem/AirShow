@@ -1,0 +1,75 @@
+--- a/raop_handlers.h
++++ b/raop_handlers.h
+@@ -708,8 +708,11 @@
+                 char nonce_string[33] = { '\0' };
+                 //bool stale = false;  //not implemented
+                 if (len && authorization) {
+-                    const char *ptr = strstr(authorization, "nonce=\"") +  strlen("nonce=\"");
+-                    strncpy(nonce_string, ptr, 32);
++                    /* the nonce comes from the client: it may be missing or short */
++                    const char *ptr = strstr(authorization, "nonce=\"");
++                    if (ptr && strlen(ptr + strlen("nonce=\"")) >= 32) {
++                        strncpy(nonce_string, ptr + strlen("nonce=\""), 32);
++                    }
+                     const char *method = http_request_get_method(request);
+                     conn->authenticated = pairing_digest_verify(method, authorization, password);
+ 		    if (!conn->authenticated) {
+@@ -793,6 +796,13 @@
+         }
+ 
+         plist_get_data_val(req_eiv_node, &eiv, &eiv_len);
++        if (!eiv || eiv_len < 16) {   /* the client sends eiv: 16 bytes are copied */
++            logger_log(raop->logger, LOGGER_ERR, "SETUP: eiv is missing or shorter than 16 bytes");
++            free(eiv);
++            plist_free(res_root_node);
++            plist_free(req_root_node);
++            return;
++        }
+         memcpy(aesiv, eiv, 16);
+         free(eiv);	
+         logger_log(raop->logger, LOGGER_DEBUG, "eiv_len = %llu", eiv_len);
+@@ -805,6 +815,13 @@
+         char* ekey = NULL;
+         uint64_t ekey_len = 0;
+         plist_get_data_val(req_ekey_node, &ekey, &ekey_len);
++        if (!ekey || ekey_len < 72) {   /* 72 bytes are copied */
++            logger_log(raop->logger, LOGGER_ERR, "SETUP: ekey is missing or shorter than 72 bytes");
++            free(ekey);
++            plist_free(res_root_node);
++            plist_free(req_root_node);
++            return;
++        }
+         memcpy(eaeskey,ekey,72);
+         free(ekey);
+         logger_log(raop->logger, LOGGER_DEBUG, "ekey_len = %llu", ekey_len);
+@@ -823,11 +840,12 @@
+         }
+ 
+         const char *user_agent = http_request_get_header(request, "User-Agent");
++        if (!user_agent) user_agent = "";   /* the header is optional */
+         logger_log(raop->logger, LOGGER_INFO, "Client identified as User-Agent: %s", user_agent);	
+ 
+         bool old_protocol = false;
+ #ifdef OLD_PROTOCOL_CLIENT_USER_AGENT_LIST    /* set in global.h */
+-        if (strstr(OLD_PROTOCOL_CLIENT_USER_AGENT_LIST, user_agent)) old_protocol = true;
++        if (*user_agent && strstr(OLD_PROTOCOL_CLIENT_USER_AGENT_LIST, user_agent)) old_protocol = true;
+         if (strstr(user_agent, "AirMyPC")) old_protocol = true;   //AirMyPC/7200 still uses old protocol: unlikely to change (?)
+ #endif
+         if  (old_protocol) {    /* some windows AirPlay-client emulators use old AirPlay 1 protocol with unhashed AES key */
+@@ -1196,10 +1214,12 @@
+     plist_from_bin(data, data_len, &req_root_node);
+     plist_t req_audiomode_node = plist_dict_get_item(req_root_node, "audioMode");
+     plist_get_string_val(req_audiomode_node, &audiomode);
+-    /* not sure what should be done with this request: usually audioMode requested is "default" */
+-    int log_level = (strstr(audiomode, "default") ? LOGGER_DEBUG : LOGGER_INFO);
+-    logger_log(raop->logger, log_level, "Unhandled RTSP request \"audioMode: %s\"", audiomode);
+-    plist_mem_free(audiomode);
++    if (audiomode) {   /* the key is optional in the request */
++        /* not sure what should be done with this request: usually audioMode requested is "default" */
++        int log_level = (strstr(audiomode, "default") ? LOGGER_DEBUG : LOGGER_INFO);
++        logger_log(raop->logger, log_level, "Unhandled RTSP request \"audioMode: %s\"", audiomode);
++        plist_mem_free(audiomode);
++    }
+     plist_free(req_root_node);
+ }
+ 

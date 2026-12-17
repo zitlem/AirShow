@@ -316,6 +316,59 @@ TEST(AirPlayPairingTest, PinPairingThenVerifyThenSetup) {
     EXPECT_NE(setupStatus(c), 470);
 }
 
+// Requests with a missing or short field (a client controls all of them) must be
+// refused or ignored, never crash the server (patches/uxplay-null-checks.patch).
+std::string setupBody(const std::string& eiv, const std::string& ekey, bool withEiv, bool withEkey) {
+    plist_t d = plist_new_dict();
+    if (withEiv) plist_dict_set_item(d, "eiv", plist_new_data(eiv.data(), eiv.size()));
+    if (withEkey) plist_dict_set_item(d, "ekey", plist_new_data(ekey.data(), ekey.size()));
+    return toBin(d);
+}
+
+void pairAndVerify(Client& c) {
+    Key identity(EVP_PKEY_ED25519), ecdh(EVP_PKEY_X25519);
+    c.request("POST", "/pair-pin-start", "");
+    const Reply challenge = pinStart(c);
+    ASSERT_EQ(challenge.status, 200);
+    const SrpResult srp = srpClient(kDeviceId, kPin, dataField(challenge.body, "salt"),
+                                    dataField(challenge.body, "pk"));
+    ASSERT_EQ(pinRequest(c, {{"pk", srp.A}, {"proof", srp.proof}}).status, 200);
+    ASSERT_EQ(pinConfirm(c, srp.sessionKey, identity).status, 200);
+    const Reply step1 = verifyStart(c, ecdh, identity);
+    ASSERT_EQ(step1.body.size(), 96u);
+    ASSERT_EQ(verifyFinish(c, ecdh, identity, step1.body).status, 200);
+}
+
+TEST(AirPlayHardeningTest, AudioModeWithoutTheKeyIsIgnored) {
+    Server server(false);
+    Client c(server);
+    const Reply r = c.request("POST", "/audioMode", toBin(plist_new_dict()),
+                              "application/x-apple-binary-plist");
+    EXPECT_NE(r.status, 0);   // answered, and the server is still alive
+    EXPECT_NE(c.request("POST", "/audioMode", toBin(plist_new_dict()),
+                        "application/x-apple-binary-plist").status, 0);
+}
+
+TEST(AirPlayHardeningTest, SetupWithShortEivOrEkeyIsRefused) {
+    Server server(true);
+    Client c(server);
+    pairAndVerify(c);
+    const std::string ekey(72, 'k'), eiv(16, 'i');
+    for (const auto& body : {setupBody("iv", ekey, true, true), setupBody(eiv, "short", true, true)})
+        c.request("SETUP", "rtsp://127.0.0.1/1", body, "application/x-apple-binary-plist");
+    // the same connection and the server still work
+    EXPECT_NE(setupStatus(c), 0);
+}
+
+TEST(AirPlayHardeningTest, SetupWithoutUserAgentDoesNotCrash) {
+    Server server(true);
+    Client c(server);
+    pairAndVerify(c);
+    c.request("SETUP", "rtsp://127.0.0.1/1", setupBody(std::string(16, 'i'), std::string(72, 'k'), true, true),
+              "application/x-apple-binary-plist");
+    EXPECT_NE(setupStatus(c), 0);
+}
+
 TEST(AirPlayPairingTest, RememberedKeyReconnects) {
     Server server(true);
     Client c(server);
