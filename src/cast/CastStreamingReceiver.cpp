@@ -11,12 +11,20 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 
 namespace airshow::cast {
 
 namespace {
 
 constexpr int     kMaxFramesAhead       = 120;   // openscreen kMaxUnackedFrames
+// A frame is split into at most this many RTP packets (~1.1 KB each: ~4.5 MB, more
+// than a 4K key frame). The sender-declared "max packet id" sizes per-frame arrays,
+// so it must be bounded before anything is allocated.
+constexpr int     kMaxPacketsPerFrame   = 4096;
+// Everything one stream may hold while frames are incomplete: payload bytes plus
+// the per-packet bookkeeping reserved when a frame is first seen.
+constexpr size_t  kMaxBufferedBytes     = 32u << 20;
 constexpr auto    kNackInterval         = std::chrono::milliseconds(30);
 constexpr auto    kReportInterval       = std::chrono::milliseconds(500);
 constexpr auto    kTickInterval         = std::chrono::milliseconds(10);
@@ -182,7 +190,7 @@ void CastStreamingReceiver::handleRtp(StreamState& s, const uint8_t* d, size_t n
     const uint8_t frameId8    = d[13];
     const int     packetId    = be16(d + 14);
     const int     maxPacketId = be16(d + 16);
-    if (maxPacketId == 0xFFFF || packetId > maxPacketId) return;
+    if (maxPacketId >= kMaxPacketsPerFrame || packetId > maxPacketId) return;
 
     size_t off = kRtpMinSize + (hasRefId ? 1 : 0);
     for (int i = 0; i < extCount; ++i) {
@@ -196,19 +204,31 @@ void CastStreamingReceiver::handleRtp(StreamState& s, const uint8_t* d, size_t n
     if (frameId <= s.checkpoint || frameId > s.checkpoint + kMaxFramesAhead) return;
     s.highestFrameId = std::max(s.highestFrameId, frameId);
 
-    PendingFrame& f = s.frames[frameId];
-    if (f.maxPacketId < 0) {
-        f.maxPacketId = maxPacketId;
-        f.chunks.resize(static_cast<size_t>(maxPacketId) + 1);
-        f.have.resize(static_cast<size_t>(maxPacketId) + 1, false);
-    } else if (f.maxPacketId != maxPacketId) {
-        return;  // inconsistent with earlier packets of this frame
+    size_t buffered = 0;
+    for (const auto& kv : s.frames) buffered += kv.second.bytes;
+
+    auto it = s.frames.find(frameId);
+    if (it == s.frames.end()) {
+        const size_t reserve = (static_cast<size_t>(maxPacketId) + 1) * (sizeof(QByteArray) + 1);
+        if (buffered + reserve > kMaxBufferedBytes) return;  // over budget: drop the packet
+        it = s.frames.emplace(frameId, PendingFrame{}).first;
+        PendingFrame& nf = it->second;
+        nf.maxPacketId = maxPacketId;
+        nf.chunks.resize(static_cast<size_t>(maxPacketId) + 1);
+        nf.have.resize(static_cast<size_t>(maxPacketId) + 1, false);
+        nf.bytes = reserve;
+        buffered += reserve;
     }
+    PendingFrame& f = it->second;
+    if (f.maxPacketId != maxPacketId) return;  // inconsistent with earlier packets of this frame
     if (packetId == 0) f.keyFrame = keyFrame;
     if (f.have[static_cast<size_t>(packetId)]) return;  // retransmitted duplicate
+    const size_t payload = n - off;
+    if (buffered + payload > kMaxBufferedBytes) return;  // over budget: drop the packet
     f.have[static_cast<size_t>(packetId)] = true;
     f.chunks[static_cast<size_t>(packetId)] =
-        QByteArray(reinterpret_cast<const char*>(d + off), static_cast<qsizetype>(n - off));
+        QByteArray(reinterpret_cast<const char*>(d + off), static_cast<qsizetype>(payload));
+    f.bytes += payload;
     ++f.received;
 
     if (f.complete() && frameId == s.checkpoint + 1) deliverReadyFrames(s);
@@ -258,6 +278,11 @@ void CastStreamingReceiver::deliverReadyFrames(StreamState& s) {
 void CastStreamingReceiver::deliver(StreamState& s, int64_t frameId, const PendingFrame& frame) {
     QByteArray data;
     for (const QByteArray& chunk : frame.chunks) data.append(chunk);
+    if (data.size() > std::numeric_limits<int>::max()) {   // EVP takes an int length
+        qWarning("CastStreamingReceiver: frame %lld too large to decrypt",
+                 static_cast<long long>(frameId));
+        return;
+    }
 
     // AES-128-CTR over the whole frame; IV = mask XOR [0×8 | BE32(frame id) | 0×4].
     std::array<uint8_t, 16> iv{};

@@ -2,6 +2,8 @@
 #include "protocol/ProtocolHandler.h"
 #include <QObject>
 #include <QByteArray>
+#include <QJsonObject>
+#include <QtGlobal>
 
 // Forward declarations — avoid pulling in Qt network headers in the interface
 class QTcpServer;
@@ -37,7 +39,7 @@ class AirShowHandler : public QObject, public ProtocolHandler {
     Q_OBJECT
 public:
     // Connection/streaming state machine
-    enum class State { Idle, Handshake, Streaming };
+    enum class State { Idle, Handshake, PendingApproval, Streaming };
 
     // Frame types for 16-byte binary header
     static constexpr uint8_t  kTypeVideoNal  = 0x01;
@@ -47,6 +49,12 @@ public:
     static constexpr uint8_t  kFlagEndOfAU   = 0x02;
     static constexpr uint16_t kAirShowPort   = 7400;
     static constexpr int      kFrameHeaderSize = 16;
+    // Largest payload a frame may declare (a 4K keyframe fits comfortably).
+    static constexpr qsizetype kMaxFrameSize   = 8 * 1024 * 1024;
+    // Largest HELLO line accepted before its newline.
+    static constexpr qsizetype kMaxHelloSize   = 4 * 1024;
+    // Bytes buffered from a sender whose approval is still pending.
+    static constexpr qsizetype kMaxPendingBytes = 4 * 1024;
 
     // Parsed representation of one 16-byte binary frame header
     struct FrameHeader {
@@ -81,6 +89,7 @@ private slots:
 
 private:
     void handleHandshake();
+    void admitClient(const QJsonObject& hello);
     void handleStreamingData();
     void processFrame(const QByteArray& frameData);
     void disconnectClient();
@@ -95,6 +104,7 @@ private:
     bool              m_audioCapSet       = false;  // true after PCM caps set on audioAppsrc
     QByteArray        m_readBuffer;
     QString           m_clientDeviceName;
+    quint64           m_connectionId      = 0;      // bumped per connection; guards async approval
 };
 
 } // namespace airshow
