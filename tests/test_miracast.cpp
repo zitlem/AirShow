@@ -1051,3 +1051,12 @@ TEST(MiracastHandlerTest, MiracastPipelineSurvivesProgramChange) {
     gst_object_unref(withAudio);
     pipeline.stopMiracast();
 }
+
+// Approvals are remembered per device, not per IP address, where a stable
+// identifier exists: Windows' MS-MICE Source ID.
+TEST(MiracastHandlerTest, ApprovalIdentifier) {
+    const QHostAddress ip(QStringLiteral("192.168.1.20"));
+    EXPECT_EQ(MiracastHandler::approvalIdentifier(QStringLiteral("749678291932594a"), ip),
+              QStringLiteral("miracast:749678291932594a"));
+    EXPECT_EQ(MiracastHandler::approvalIdentifier({}, ip), QStringLiteral("192.168.1.20"));
+}

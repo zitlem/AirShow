@@ -352,3 +352,173 @@ int main(int argc, char** argv) {
     ::testing::AddGlobalTestEnvironment(new SecurityTestEnvironment);
     return RUN_ALL_TESTS();
 }
+
+// Asynchronous approval (Cast, Miracast) remembers approved devices like the
+// sync path: approving adds the identifier to the trusted list, so the next
+// connection from the same device is admitted without a prompt.
+TEST_F(SecurityManagerCheckTest, AsyncApprovalIsRemembered) {
+    settings->setRequireApproval(true);
+    QString requestId;
+    int prompts = 0;
+    QObject::connect(manager.get(), &airshow::SecurityManager::requestApproval,
+                     manager.get(), [&](const QString& id, const QString&, const QString&) {
+                         requestId = id;
+                         ++prompts;
+                     }, Qt::DirectConnection);
+
+    int result = -1;
+    manager->checkConnectionAsync("Laptop", "Miracast", "miracast:abc123",
+                                  [&](bool approved) { result = approved; });
+    ASSERT_EQ(prompts, 1);
+    manager->resolveApproval(requestId, true);
+    EXPECT_EQ(result, 1);
+    EXPECT_TRUE(settings->trustedDevices().contains("miracast:abc123"));
+
+    // Second connection: admitted at once, no prompt
+    result = -1;
+    manager->checkConnectionAsync("Laptop", "Miracast", "miracast:abc123",
+                                  [&](bool approved) { result = approved; });
+    EXPECT_EQ(prompts, 1);
+    EXPECT_EQ(result, 1);
+}
+
+TEST_F(SecurityManagerCheckTest, AsyncDenialIsNotRemembered) {
+    settings->setRequireApproval(true);
+    QString requestId;
+    QObject::connect(manager.get(), &airshow::SecurityManager::requestApproval,
+                     manager.get(), [&](const QString& id, const QString&, const QString&) {
+                         requestId = id;
+                     }, Qt::DirectConnection);
+    int result = -1;
+    manager->checkConnectionAsync("Phone", "Miracast", "miracast:749678291932594a",
+                                  [&](bool approved) { result = approved; });
+    manager->resolveApproval(requestId, false);
+    EXPECT_EQ(result, 0);
+    EXPECT_TRUE(settings->trustedDevices().isEmpty());
+}
+
+// ---------------------------------------------------------------------------
+// airshow --list-remembered / --forget-remembered
+// ---------------------------------------------------------------------------
+#include "settings/RememberedDevices.h"
+#include <QTextStream>
+
+class RememberedDevicesTest : public ::testing::Test {
+protected:
+    void SetUp() override { clearTestSettings(); }
+    void TearDown() override { clearTestSettings(); }
+
+    int run(const QStringList& args) {
+        out.clear();
+        err.clear();
+        QTextStream o(&out), e(&err);
+        const int rc = airshow::runRememberedDevicesCommand(args, settings, o, e);
+        o.flush();
+        e.flush();
+        return rc;
+    }
+
+    airshow::AppSettings settings;
+    QString out, err;
+};
+
+TEST_F(RememberedDevicesTest, RecognizesCommands) {
+    using airshow::isRememberedDevicesCommand;
+    EXPECT_TRUE(isRememberedDevicesCommand({"--list-remembered"}));
+    EXPECT_TRUE(isRememberedDevicesCommand({"--forget-remembered", "all"}));
+    EXPECT_TRUE(isRememberedDevicesCommand({"--forget-remembered=all"}));
+    EXPECT_FALSE(isRememberedDevicesCommand({"--no-beacon"}));
+    EXPECT_FALSE(isRememberedDevicesCommand({}));
+}
+
+TEST_F(RememberedDevicesTest, ListsWithNames) {
+    EXPECT_EQ(run({"--list-remembered"}), 0);
+    EXPECT_EQ(out, "No remembered devices.\n");
+
+    settings.addTrustedDevice("miracast:abc", "Laptop", "Miracast");
+    settings.addTrustedDevice("192.168.1.5");  // older entry: no name
+    EXPECT_EQ(run({"--list-remembered"}), 0);
+    EXPECT_EQ(out, "miracast:abc  Laptop (Miracast)\n192.168.1.5\n");
+}
+
+TEST_F(RememberedDevicesTest, ForgetsByIdentifierOrName) {
+    settings.addTrustedDevice("miracast:abc", "Laptop", "Miracast");
+    settings.addTrustedDevice("miracast:749678291932594a", "Phone", "Miracast");
+    settings.addTrustedDevice("AA:BB:CC:DD:EE:FF", "Phone", "AirPlay");
+
+    EXPECT_EQ(run({"--forget-remembered", "miracast:abc"}), 0);
+    EXPECT_EQ(out, "Forgot Laptop (Miracast): miracast:abc\n");
+    EXPECT_FALSE(settings.trustedDevices().contains("miracast:abc"));
+    EXPECT_TRUE(settings.trustedDeviceName("miracast:abc").isEmpty());
+
+    // A name forgets every device with it (case-insensitive)
+    EXPECT_EQ(run({"--forget-remembered=phone"}), 0);
+    EXPECT_TRUE(settings.trustedDevices().isEmpty());
+}
+
+TEST_F(RememberedDevicesTest, ForgetAllAndErrors) {
+    settings.addTrustedDevice("a", "A", "DLNA");
+    settings.addTrustedDevice("b");
+    EXPECT_EQ(run({"--forget-remembered", "nope"}), 1);
+    EXPECT_TRUE(err.contains("No remembered device 'nope'"));
+    EXPECT_EQ(settings.trustedDevices().size(), 2);
+
+    EXPECT_EQ(run({"--forget-remembered"}), 2);  // missing argument
+
+    EXPECT_EQ(run({"--forget-remembered", "all"}), 0);
+    EXPECT_EQ(out, "Forgot 2 devices.\n");
+    EXPECT_TRUE(settings.trustedDevices().isEmpty());
+    EXPECT_TRUE(settings.trustedDeviceName("a").isEmpty());
+}
+
+// Approving through the prompt stores the device's name and protocol for listing
+TEST_F(SecurityManagerCheckTest, ApprovalStoresDeviceName) {
+    settings->setRequireApproval(true);
+    QString requestId;
+    QObject::connect(manager.get(), &airshow::SecurityManager::requestApproval,
+                     manager.get(), [&](const QString& id, const QString&, const QString&) {
+                         requestId = id;
+                     }, Qt::DirectConnection);
+    manager->checkConnectionAsync("Daniel's Laptop", "Miracast", "miracast:749678",
+                                  [](bool) {});
+    manager->resolveApproval(requestId, true);
+    EXPECT_EQ(settings->trustedDeviceName("miracast:749678"), "Daniel's Laptop");
+    EXPECT_EQ(settings->trustedDeviceProtocol("miracast:749678"), "Miracast");
+}
+
+// --approval known-only: remembered devices are admitted, others rejected
+// without a prompt (no requestApproval, so no session hook runs)
+TEST_F(SecurityManagerCheckTest, KnownOnlyRejectsUnknownWithoutPrompt) {
+    settings->setRequireApproval(false);  // overridden by the mode
+    manager->setApprovalMode(airshow::SecurityManager::ApprovalMode::KnownOnly);
+    settings->addTrustedDevice("miracast:known", "Laptop", "Miracast");
+    int prompts = 0;
+    QObject::connect(manager.get(), &airshow::SecurityManager::requestApproval,
+                     manager.get(), [&](const QString&, const QString&, const QString&) {
+                         ++prompts;
+                     }, Qt::DirectConnection);
+
+    int result = -1;
+    manager->checkConnectionAsync("Laptop", "Miracast", "miracast:known",
+                                  [&](bool ok) { result = ok; });
+    EXPECT_EQ(result, 1);
+    manager->checkConnectionAsync("Stranger", "Miracast", "miracast:other",
+                                  [&](bool ok) { result = ok; });
+    EXPECT_EQ(result, 0);
+    EXPECT_FALSE(manager->checkConnection("Stranger", "DLNA", "10.0.0.9"));
+    EXPECT_TRUE(manager->checkConnection("Laptop", "Miracast", "miracast:known"));
+    EXPECT_EQ(prompts, 0);
+}
+
+// --approval prompt asks even when the requireApproval setting is off
+TEST_F(SecurityManagerCheckTest, PromptModeOverridesSetting) {
+    settings->setRequireApproval(false);
+    manager->setApprovalMode(airshow::SecurityManager::ApprovalMode::Prompt);
+    int prompts = 0;
+    QObject::connect(manager.get(), &airshow::SecurityManager::requestApproval,
+                     manager.get(), [&](const QString&, const QString&, const QString&) {
+                         ++prompts;
+                     }, Qt::DirectConnection);
+    manager->checkConnectionAsync("Phone", "Miracast", "wifi-direct:aa", [](bool) {});
+    EXPECT_EQ(prompts, 1);
+}
