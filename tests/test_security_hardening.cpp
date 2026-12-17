@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QSettings>
 #include <QTcpSocket>
 #include <QThread>
 #include <QUdpSocket>
@@ -250,7 +251,16 @@ struct ApprovalFixture {
     SecurityManager security{settings};
     AirShowHandler handler{nullptr};
     QString lastRequest;
+    // Approved senders are remembered (trusted devices), so a previous test's
+    // approval of 127.0.0.1 would skip the prompt this test waits for.
+    static void clearSecuritySettings() {
+        QSettings s;
+        s.remove(QStringLiteral("security"));
+        s.sync();
+    }
+    ~ApprovalFixture() { clearSecuritySettings(); }
     ApprovalFixture() {
+        clearSecuritySettings();
         settings.setRequireApproval(true);
         QObject::connect(&security, &SecurityManager::requestApproval,
                          [this](const QString& id, const QString&, const QString&) { lastRequest = id; });

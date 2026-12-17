@@ -1133,3 +1133,12 @@ TEST(MiracastRtspFraming, WellFormedMessageKeepsSessionOpen) {
     EXPECT_FALSE(rtspPayloadClosesSession(
         "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nRequire: org.wfa.wfd1.0\r\n\r\n"));
 }
+
+// Approvals are remembered per device, not per IP address, where a stable
+// identifier exists: Windows' MS-MICE Source ID.
+TEST(MiracastHandlerTest, ApprovalIdentifier) {
+    const QHostAddress ip(QStringLiteral("192.168.1.20"));
+    EXPECT_EQ(MiracastHandler::approvalIdentifier(QStringLiteral("749678291932594a"), ip),
+              QStringLiteral("miracast:749678291932594a"));
+    EXPECT_EQ(MiracastHandler::approvalIdentifier({}, ip), QStringLiteral("192.168.1.20"));
+}
