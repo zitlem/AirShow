@@ -50,6 +50,7 @@ public:
     void onAudioFrame(void* data);
     void onConnectionInit();
     void onConnectionDestroy();
+    void onConnectionReset();
     void onConnTeardown(bool* teardown_96, bool* teardown_110);
     void onAudioGetFormat(unsigned char* ct, unsigned short* spf,
                           bool* usingScreen, bool* isMedia, uint64_t* audioFormat);
@@ -82,6 +83,7 @@ private:
     // Cast to GstElement* in the .cpp where GStreamer headers are included.
     void*             m_videoAppsrc      = nullptr;
     void*             m_audioAppsrc      = nullptr;
+    unsigned short    m_port             = 0;
     std::string       m_deviceId;
     std::string       m_keyfilePath;
     std::string       m_currentDeviceName;  // set by onReportClientRequest

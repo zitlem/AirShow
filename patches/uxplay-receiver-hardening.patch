@@ -1,0 +1,168 @@
+diff --git a/mirror_buffer.c b/mirror_buffer.c
+index d6d5667..b1ac545 100644
+--- a/mirror_buffer.c
++++ b/mirror_buffer.c
+@@ -84,6 +84,14 @@ mirror_buffer_init(logger_t *logger, const unsigned char *aeskey)
+ void mirror_buffer_decrypt(mirror_buffer_t *mirror_buffer, unsigned char* input, unsigned char* output, int inputLen) {
+     // Start decrypting
+     if (mirror_buffer->nextDecryptCount > 0) {//mirror_buffer->nextDecryptCount = 10
++        /* a packet can be shorter than the keystream left over from the last one */
++        if (inputLen < mirror_buffer->nextDecryptCount) {
++            for (int i = 0; i < inputLen; i++) {
++                output[i] = (input[i] ^ mirror_buffer->og[(16 - mirror_buffer->nextDecryptCount) + i]);
++            }
++            mirror_buffer->nextDecryptCount -= inputLen;
++            return;
++        }
+         for (int i = 0; i < mirror_buffer->nextDecryptCount; i++) {
+             output[i] = (input[i] ^ mirror_buffer->og[(16 - mirror_buffer->nextDecryptCount) + i]);
+         }
+diff --git a/pairing.c b/pairing.c
+index 3f691af..e478542 100644
+--- a/pairing.c
++++ b/pairing.c
+@@ -309,6 +309,11 @@ pairing_digest_verify(const char *method, const char * authorization, const char
+ 
+ #endif
+     
++    if (!pwd || !username || !realm || !nonce || !uri || !response || (qop && (!nc || !cnonce))) {
++        free(sentence);
++        return false;
++    }
++
+     /* H1 = H(username : realm : password ) */
+     len = strlen(username) + strlen(realm) + strlen(pwd) + 3;
+     raw = (char *) calloc(len, sizeof(char));
+diff --git a/raop.c b/raop.c
+index 7098fae..bf103f3 100644
+--- a/raop.c
++++ b/raop.c
+@@ -395,8 +395,13 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+         free(header_str);
+     }
+     
+-    if (client_session_id) {
+-        assert(!strcmp(client_session_id, conn->client_session_id));
++    /* the client controls this header: connections other than AirPlay ones have no
++     * stored ID to compare with, and a client can change it between requests */
++    if (client_session_id &&
++        (!conn->client_session_id || strcmp(client_session_id, conn->client_session_id))) {
++        logger_log(raop->logger, LOGGER_WARNING, "refusing request with an unexpected X-Apple-Session-ID");
++        http_response_init(*response, protocol, 400, "Bad Request");
++        goto finish;
+     }
+ 
+     logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
+diff --git a/raop_handlers.h b/raop_handlers.h
+index 517a2de..872714f 100644
+--- a/raop_handlers.h
++++ b/raop_handlers.h
+@@ -675,7 +675,7 @@ raop_handler_setup(raop_conn_t *conn,
+             authorization = http_request_get_header(request, "Authorization");
+             if (!authorization) {
+                 // if random_pw is set, but client has changed, unset it 
+-                if (raop->random_pw && strncmp(raop->random_pw + pin_len + 1,  deviceID, 17)) {
++                if (raop->random_pw && (!deviceID || strncmp(raop->random_pw + pin_len + 1,  deviceID, 17))) {
+                     free(raop->random_pw);
+                     raop->random_pw = NULL;
+                 }
+@@ -736,10 +736,10 @@ raop_handler_setup(raop_conn_t *conn,
+                     }
+                     if (conn->authenticated) {
+                         //printf("initial authenticatication OK\n");
+-                        conn->authenticated = conn->authenticated && !strcmp(nonce_string, raop->nonce);
++                        conn->authenticated = conn->authenticated && raop->nonce && !strcmp(nonce_string, raop->nonce);
+                         if (!conn->authenticated) {
+                             logger_log(raop->logger, LOGGER_INFO, "authentication rejected (nonce mismatch) %s %s",
+-                                       nonce_string, raop->nonce);
++                                       nonce_string, raop->nonce ? raop->nonce : "(none)");
+                         }			
+                     }
+                     if (conn->authenticated && raop->random_pw) {
+@@ -825,7 +825,7 @@ raop_handler_setup(raop_conn_t *conn,
+         logger_log(raop->logger, LOGGER_DEBUG, "ekey_len = %llu", ekey_len);
+         // eaeskey is 72 bytes, aeskey is 16 bytes
+         if (logger_debug) {
+-            char *str = utils_data_to_string((unsigned char *) eaeskey, ekey_len, 16);
++            char *str = utils_data_to_string((unsigned char *) eaeskey, sizeof(eaeskey), 16);
+             logger_log(raop->logger, LOGGER_DEBUG, "ekey:\n%s", str);
+             free (str);
+         }
+diff --git a/raop_rtp_mirror.c b/raop_rtp_mirror.c
+index 10da2b2..58fdfc7 100644
+--- a/raop_rtp_mirror.c
++++ b/raop_rtp_mirror.c
+@@ -314,6 +314,7 @@ raop_rtp_mirror_thread(void *arg)
+                 logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG,
+                            "raop_rtp_mirror tcp socket was closed by client (recv returned 0); got %d bytes of 128 byte header",readstart);
+                 FD_CLR(stream_fd, &rfds);
++                CLOSESOCKET(stream_fd);
+                 stream_fd = -1;
+                 continue;
+             } else if (payload == NULL && ret == -1) {
+@@ -477,8 +478,10 @@ raop_rtp_mirror_thread(void *arg)
+                 int nalu_size = 0;
+                 int nalus_count = 0;
+                 while (nalu_size < payload_size) {
+-                    int nc_len = byteutils_get_int_be(payload_decrypted, nalu_size);
+-                    if (nc_len < 0 || nalu_size + 4 > payload_size) {
++                    /* 4 bytes of length, then a NAL unit that must lie inside the payload */
++                    int remaining = payload_size - nalu_size - 4;
++                    int nc_len = remaining > 0 ? byteutils_get_int_be(payload_decrypted, nalu_size) : 0;
++                    if (nc_len <= 0 || nc_len > remaining) {
+                         valid_data = false;
+                         break;
+                     }
+@@ -641,6 +644,7 @@ raop_rtp_mirror_thread(void *arg)
+                     free(sps_pps);
+                     sps_pps = NULL;
+                 }
++                prepend_sps_pps = false;
+                 /* test for a H265 VPS/SPS/PPS */
+                 unsigned char hvc1[] = { 0x68, 0x76, 0x63, 0x31 };
+ 
+@@ -903,6 +907,8 @@ raop_rtp_mirror_thread(void *arg)
+     if (stream_fd != -1) {
+         CLOSESOCKET(stream_fd);
+     }
++    free(payload);
++    free(sps_pps);
+ 
+     // Ensure running reflects the actual state
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+@@ -915,8 +921,6 @@ raop_rtp_mirror_thread(void *arg)
+     }
+ 
+     if (unsupported_codec) {
+-        CLOSESOCKET(raop_rtp_mirror->mirror_data_sock);
+-        raop_rtp_mirror_stop(raop_rtp_mirror);
+         raop_rtp_mirror->callbacks.video_reset(raop_rtp_mirror->callbacks.cls, RESET_TYPE_RTP_SHUTDOWN);
+     }
+ 
+@@ -965,6 +969,12 @@ raop_rtp_mirror_start(raop_rtp_mirror_t *raop_rtp_mirror, unsigned short *mirror
+     raop_rtp_mirror->show_client_FPS_data = show_client_FPS_data;
+ 
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
++    if (!raop_rtp_mirror->running && !raop_rtp_mirror->joined) {
++        /* clean up after a thread that ended by itself, so mirroring can restart */
++        MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
++        raop_rtp_mirror_stop(raop_rtp_mirror);
++        MUTEX_LOCK(raop_rtp_mirror->run_mutex);
++    }
+     if (raop_rtp_mirror->running || !raop_rtp_mirror->joined) {
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+         return;
+@@ -994,10 +1004,10 @@ raop_rtp_mirror_start(raop_rtp_mirror_t *raop_rtp_mirror, unsigned short *mirror
+ void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror) {
+     assert(raop_rtp_mirror);
+ 
+-    /* Check that we are running and thread is not
+-     * joined (should never be while still running) */
++    /* The thread may have ended by itself (running is then 0): it still has to be
++     * joined, and its listening socket closed */
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+-    if (!raop_rtp_mirror->running || raop_rtp_mirror->joined) {
++    if (raop_rtp_mirror->joined) {
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+         return;
+     }
