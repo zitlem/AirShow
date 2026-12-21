@@ -15,15 +15,78 @@ Window {
     title: "AirShow"
     visible: true
 
+    // --- Cast screen rotation --------------------------------------------
+    // Clockwise quarter-turns of the phone screen: 0=0°, 1=90°, 2=180°, 3=270°.
+    // Rotate controls step either clockwise or anticlockwise through all four
+    // angles. Only available while casting; resets to 0° on disconnect.
+    property int rotationSteps: 0
+    readonly property int videoRotation: rotationSteps * 90
+    readonly property bool videoRotatedSideways: (rotationSteps % 2) === 1
+
+    function rotateVideo(clockwise) {
+        root.rotationSteps = (root.rotationSteps + (clockwise ? 1 : 3)) % 4
+    }
+
+    Connections {
+        target: connectionBridge
+        function onConnectedChanged(connected) {
+            if (!connected) root.rotationSteps = 0
+        }
+    }
+
+    // Round 40x40 rotate control with an arrow glyph and tooltip.
+    component RotateButton: Item {
+        id: rotateButton
+        property string glyph: ""
+        property string tooltip: ""
+        signal clicked()
+
+        width: 40
+        height: 40
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 20
+            color: rotateMouseArea.containsMouse ? "#E0AAAAFF" : "#B3000000"
+        }
+
+        Text {
+            anchors.centerIn: parent
+            text: rotateButton.glyph
+            color: "white"
+            font.pixelSize: 24
+            font.family: "sans-serif"
+        }
+
+        MouseArea {
+            id: rotateMouseArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: rotateButton.clicked()
+            ToolTip.visible: containsMouse
+            ToolTip.delay: 400
+            ToolTip.text: rotateButton.tooltip
+        }
+    }
+
     // VideoFrameSink receives RGBA frames from GStreamer's appsink and renders
     // them via Qt's scene graph (QSGSimpleTextureNode). Replaces GstGLQt6VideoItem
     // to avoid GStreamer GL context sharing and buffer pool deadlock issues.
     // objectName must match ReceiverWindow.cpp findChild("videoItem") call.
+    //
+    // For 90°/270°, swap the item's dimensions before rotating around the
+    // window center so the rotated video still fills the viewport.
     VideoFrameSink {
         id: videoItem
         objectName: "videoItem"
-        anchors.fill: parent
         forceAspectRatio: true   // D-01: letterbox — preserve aspect ratio, never stretch
+        width: root.videoRotatedSideways ? root.height : root.width
+        height: root.videoRotatedSideways ? root.width : root.height
+        x: (root.width - width) / 2
+        y: (root.height - height) / 2
+        rotation: root.videoRotation
+        transformOrigin: Item.Center
     }
 
     // DISP-03: Idle/waiting screen — visible when no device is connected.
@@ -68,7 +131,7 @@ Window {
         }
     }
 
-    // Top-right button row — fullscreen toggle + close button
+    // Top-right button row — orientation + fullscreen toggle + close button
     Row {
         anchors {
             top: parent.top
@@ -81,6 +144,22 @@ Window {
         visible: opacity > 0
 
         Behavior on opacity { NumberAnimation { duration: 200 } }
+
+        // Rotation controls — shown only while a device is casting.
+        // Anticlockwise / clockwise steps rotate the phone screen in 90° steps.
+        RotateButton {
+            visible: connectionBridge.connected
+            glyph: "\u21BA"   // ↺
+            tooltip: "Rotate anticlockwise"
+            onClicked: root.rotateVideo(false)
+        }
+
+        RotateButton {
+            visible: connectionBridge.connected
+            glyph: "\u21BB"   // ↻
+            tooltip: "Rotate clockwise"
+            onClicked: root.rotateVideo(true)
+        }
 
         // Fullscreen toggle button
         Item {
