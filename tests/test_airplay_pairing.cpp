@@ -355,7 +355,8 @@ TEST(AirPlayHardeningTest, SetupWithShortEivOrEkeyIsRefused) {
     pairAndVerify(c);
     const std::string ekey(72, 'k'), eiv(16, 'i');
     for (const auto& body : {setupBody("iv", ekey, true, true), setupBody(eiv, "short", true, true)})
-        c.request("SETUP", "rtsp://127.0.0.1/1", body, "application/x-apple-binary-plist");
+        EXPECT_EQ(c.request("SETUP", "rtsp://127.0.0.1/1", body,
+                            "application/x-apple-binary-plist").status, 400);
     // the same connection and the server still work
     EXPECT_NE(setupStatus(c), 0);
 }
@@ -367,6 +368,28 @@ TEST(AirPlayHardeningTest, SetupWithoutUserAgentDoesNotCrash) {
     c.request("SETUP", "rtsp://127.0.0.1/1", setupBody(std::string(16, 'i'), std::string(72, 'k'), true, true),
               "application/x-apple-binary-plist");
     EXPECT_NE(setupStatus(c), 0);
+}
+
+// A session ID the connection never stored, or a changed one, used to hit
+// assert(!strcmp(id, NULL)) or abort (patches/uxplay-receiver-hardening.patch).
+TEST(AirPlayHardeningTest, SessionIdOnAnRtspConnectionIsRefused) {
+    Server server(false);
+    Client c(server);
+    ASSERT_EQ(c.request("OPTIONS", "*", "").status, 200);
+    const std::string head = "OPTIONS * RTSP/1.0\r\nCSeq: 2\r\nX-Apple-Session-ID: x\r\n\r\n";
+    c.sock.write(head.data(), static_cast<qint64>(head.size()));
+    ASSERT_TRUE(c.sock.waitForReadyRead(3000));
+    EXPECT_TRUE(c.sock.readAll().startsWith("RTSP/1.0 400"));
+    EXPECT_EQ(c.request("OPTIONS", "*", "").status, 200);
+}
+
+// Password mode: a client controls the whole Authorization header.
+TEST(AirPlayHardeningTest, MalformedDigestAuthorizationIsRejected) {
+    for (const char* header : {"", "x", "Digest username=\"a\"",
+                               "Digest username=\"a\",realm=\"r\",nonce=\"n\",uri=\"u\"",
+                               "Digest username=\"a\",realm=\"r\",nonce=\"n\",uri=\"u\",qop=auth,response=\"z\""}) {
+        EXPECT_FALSE(pairing_digest_verify("SETUP", header, "secret")) << header;
+    }
 }
 
 TEST(AirPlayPairingTest, RememberedKeyReconnects) {
