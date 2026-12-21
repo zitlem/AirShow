@@ -140,10 +140,14 @@ Window {
             rightMargin: 16
         }
         spacing: 8
-        opacity: mouseTracker.controlsVisible ? 0.9 : 0
+        opacity: mouseTracker.controlsVisible || rowHover.hovered ? 0.9 : 0
         visible: opacity > 0
 
         Behavior on opacity { NumberAnimation { duration: 200 } }
+
+        // Don't fade out from under a resting pointer: the hide timer only
+        // restarts on movement, and turning 180° takes two clicks.
+        HoverHandler { id: rowHover }
 
         // Rotation controls — shown only while a device is casting.
         // Anticlockwise / clockwise steps rotate the phone screen in 90° steps.
@@ -237,10 +241,12 @@ Window {
         }
         width: muteLabel.width + 32
         height: muteLabel.height + 16
-        opacity: mouseTracker.controlsVisible ? 0.8 : 0
+        opacity: mouseTracker.controlsVisible || muteHover.hovered ? 0.8 : 0
         visible: opacity > 0
 
         Behavior on opacity { NumberAnimation { duration: 200 } }
+
+        HoverHandler { id: muteHover }
 
         Rectangle {
             anchors.fill: parent
