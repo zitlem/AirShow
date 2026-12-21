@@ -35,33 +35,42 @@ void VideoFrameSink::pushFrame(const QImage& frame)
 QSGNode* VideoFrameSink::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
     QImage frame;
+    double frameAr = 0.0;
     {
         QMutexLocker lock(&m_mutex);
-        if (!m_dirty || m_pendingFrame.isNull())
-            return oldNode;
-        frame = m_pendingFrame;
-        m_dirty = false;
+        if (m_dirty && !m_pendingFrame.isNull()) {
+            frame = m_pendingFrame;
+            m_dirty = false;
+        }
+        if (!m_pendingFrame.isNull()) {
+            frameAr = double(m_pendingFrame.width()) / double(m_pendingFrame.height());
+        }
     }
 
     auto* node = static_cast<QSGSimpleTextureNode*>(oldNode);
     if (!node) {
+        if (frame.isNull())
+            return nullptr;
         node = new QSGSimpleTextureNode();
         node->setFiltering(QSGTexture::Linear);
         node->setOwnsTexture(false);  // We manage texture lifetime explicitly below.
     }
 
-    // Delete old texture before replacing (safe — we're on the render thread).
-    delete node->texture();
+    if (!frame.isNull()) {
+        // Delete old texture before replacing (safe — we're on the render thread).
+        delete node->texture();
 
-    QSGTexture* tex = window()->createTextureFromImage(frame,
-        QQuickWindow::TextureIsOpaque);
-    node->setTexture(tex);
+        QSGTexture* tex = window()->createTextureFromImage(frame,
+            QQuickWindow::TextureIsOpaque);
+        node->setTexture(tex);
+    }
 
-    // Apply letterbox/pillarbox if forceAspectRatio is set.
+    // Apply letterbox/pillarbox if forceAspectRatio is set. Recompute the
+    // destination rect even when no new frame arrived, because the item may
+    // have been resized or rotated since the last frame.
     QRectF dest = boundingRect();
-    if (m_forceAspectRatio && !frame.isNull() && dest.width() > 0 && dest.height() > 0) {
-        const double frameAr = double(frame.width()) / double(frame.height());
-        const double itemAr  = dest.width() / dest.height();
+    if (m_forceAspectRatio && frameAr > 0.0 && dest.width() > 0 && dest.height() > 0) {
+        const double itemAr = dest.width() / dest.height();
         if (frameAr > itemAr) {
             // Wider frame than item — pillarbox (black bars on sides).
             const double h = dest.width() / frameAr;
