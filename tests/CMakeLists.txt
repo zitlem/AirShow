@@ -302,15 +302,27 @@ gtest_discover_tests(test_security TEST_SUFFIX "" PROPERTIES TIMEOUT 30)
 add_executable(test_security_hardening
   test_security_hardening.cpp
   ${CMAKE_SOURCE_DIR}/src/protocol/AirShowHandler.cpp
+  ${CMAKE_SOURCE_DIR}/src/protocol/CastCredentials.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastAuth.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastReceiver.cpp
+  ${CMAKE_SOURCE_DIR}/src/cast/CastSession.cpp
   ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingOffer.cpp
   ${CMAKE_SOURCE_DIR}/src/cast/CastStreamingReceiver.cpp
   ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
   ${CMAKE_SOURCE_DIR}/src/pipeline/MediaPipeline.cpp
   ${CMAKE_SOURCE_DIR}/src/settings/AppSettings.cpp
   ${CMAKE_SOURCE_DIR}/src/security/SecurityManager.cpp
+  ${CAST_PROTO_SRCS}
 )
-target_include_directories(test_security_hardening PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(test_security_hardening PRIVATE
+  ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR} ${Protobuf_INCLUDE_DIRS})
 target_link_libraries(test_security_hardening PRIVATE
   GTest::gtest_main
-  Qt6::Core Qt6::Gui Qt6::Network PkgConfig::GST OpenSSL::SSL OpenSSL::Crypto)
+  Qt6::Core Qt6::Gui Qt6::Network PkgConfig::GST OpenSSL::SSL OpenSSL::Crypto
+  protobuf::libprotobuf)
+qt_add_resources(test_security_hardening "cast_auth"
+  PREFIX "/cast"
+  BASE ${CMAKE_SOURCE_DIR}/resources/cast
+  FILES ${CMAKE_SOURCE_DIR}/resources/cast/cast-auth.json
+)
 gtest_discover_tests(test_security_hardening TEST_SUFFIX "" PROPERTIES TIMEOUT 60)

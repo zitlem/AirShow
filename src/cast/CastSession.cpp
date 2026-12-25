@@ -98,16 +98,24 @@ void CastSession::onReadyRead() {
             uint32_t lenBe;
             std::memcpy(&lenBe, m_buffer.constData(), 4);
             m_expectedLen = qFromBigEndian<uint32_t>(lenBe);
+            if (m_expectedLen > kMaxMessageSize) {
+                // Nothing legitimate is this large; don't buffer it (pre-auth, per peer)
+                qWarning("CastSession: message length %u exceeds %u — closing connection",
+                         m_expectedLen, kMaxMessageSize);
+                m_buffer.clear();
+                m_socket->abort();
+                return;
+            }
             m_buffer.remove(0, 4);
             m_readState = ReadState::READING_PAYLOAD;
         }
 
         if (m_readState == ReadState::READING_PAYLOAD) {
-            if (static_cast<uint32_t>(m_buffer.size()) < m_expectedLen) break;
+            if (m_buffer.size() < static_cast<qsizetype>(m_expectedLen)) break;
 
             // Extract exactly the expected payload bytes
-            QByteArray payload = m_buffer.left(static_cast<int>(m_expectedLen));
-            m_buffer.remove(0, static_cast<int>(m_expectedLen));
+            QByteArray payload = m_buffer.left(static_cast<qsizetype>(m_expectedLen));
+            m_buffer.remove(0, static_cast<qsizetype>(m_expectedLen));
             m_readState = ReadState::READING_HEADER;
 
             // Parse the protobuf CastMessage
@@ -148,6 +156,17 @@ void CastSession::dispatchMessage(const CastMessage& msg) {
     if (!m_approved && requiresApproval(msg)) {
         std::string serialized;
         msg.SerializeToString(&serialized);
+        if (m_heldMessages.size() >= kMaxHeldMessages ||
+            m_heldBytes + serialized.size() > kMaxHeldBytes) {
+            qWarning("CastSession: too many messages waiting for approval — dropping the peer");
+            m_rejected = true;
+            m_heldMessages.clear();
+            m_heldBytes = 0;
+            m_approvalTimer.stop();
+            if (m_socket) m_socket->abort();
+            return;
+        }
+        m_heldBytes += serialized.size();
         m_heldMessages.push_back(std::move(serialized));
         requestApproval();
         return;
@@ -176,6 +195,15 @@ void CastSession::requestApproval() {
     if (m_approvalPending) return;
     m_approvalPending = true;
 
+    // Nobody answering must not keep the peer (and what it sent) around forever
+    m_approvalTimer.setSingleShot(true);
+    m_approvalTimer.disconnect(this);
+    connect(&m_approvalTimer, &QTimer::timeout, this, [this] {
+        qWarning("CastSession: no answer to the approval prompt — dropping the peer");
+        if (m_approvalPending) onApprovalResolved(false);
+    });
+    m_approvalTimer.start(kApprovalTimeoutMs);
+
     const QString name = m_senderName.isEmpty() ? QStringLiteral("Cast Sender") : m_senderName;
     const QHostAddress peer = m_socket ? m_socket->peerAddress() : QHostAddress();
     // The session can be destroyed (sender disconnects) while the prompt is open.
@@ -188,11 +216,14 @@ void CastSession::requestApproval() {
 }
 
 void CastSession::onApprovalResolved(bool approved) {
+    if (m_rejected) return;   // dropped meanwhile (overflow or timeout): ignore a late answer
+    m_approvalTimer.stop();
     m_approvalPending = false;
     if (!approved) {
         qDebug("CastSession: Cast session denied by host");
         m_rejected = true;
         m_heldMessages.clear();
+        m_heldBytes = 0;
         emit finished();
         return;
     }
@@ -200,6 +231,7 @@ void CastSession::onApprovalResolved(bool approved) {
     m_approved = true;
     std::vector<std::string> held;
     held.swap(m_heldMessages);
+    m_heldBytes = 0;
     for (const std::string& bytes : held) {
         CastMessage msg;
         if (msg.ParseFromString(bytes)) dispatchMessage(msg);

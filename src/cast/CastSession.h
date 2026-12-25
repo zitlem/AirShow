@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QString>
+#include <QTimer>
 #include <QJsonObject>
 #include <cstdint>
 #include <memory>
@@ -125,6 +126,12 @@ private:
     bool m_approvalPending = false;
     bool m_rejected        = false;
     std::vector<std::string> m_heldMessages;  // serialized CastMessages
+    size_t                   m_heldBytes = 0;
+    QTimer                   m_approvalTimer;  // gives up on a prompt nobody answers
+    // An unapproved peer may park at most this much before it is dropped
+    static constexpr size_t  kMaxHeldMessages = 16;
+    static constexpr size_t  kMaxHeldBytes    = 64 * 1024;
+    static constexpr int     kApprovalTimeoutMs = 60 * 1000;
 
     // Set when this session reported senderConnected() to the host. Only such
     // sessions report senderDisconnected() on teardown; probe sessions (auth-only,
@@ -135,6 +142,8 @@ private:
     // TCP accumulation buffer (never blocking — state machine per Pitfall 6)
     QByteArray m_buffer;
     ReadState  m_readState    = ReadState::READING_HEADER;
+    // Largest CastMessage accepted (Chromium/openscreen use 64 KiB)
+    static constexpr uint32_t kMaxMessageSize = 65536;
     uint32_t   m_expectedLen  = 0;
 
     // Application state

@@ -1,6 +1,6 @@
 // Regression tests for the network-input hardening: AirShow framing and
-// approval, Miracast-independent pieces (Cast Streaming memory bounds, shutdown
-// release of blocked approvals). Miracast RTSP framing is covered in test_miracast.
+// approval, Miracast-independent pieces (Cast channel framing and held messages,
+// Cast Streaming memory bounds, shutdown release of blocked approvals). Miracast RTSP framing is covered in test_miracast.
 //
 // Run under AddressSanitizer/UBSan for the best coverage:
 //   cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -12,9 +12,11 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QDateTime>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSslSocket>
 #include <QStandardPaths>
 #include <QSettings>
 #include <QTcpSocket>
@@ -26,6 +28,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <thread>
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -41,9 +44,14 @@ extern "C" size_t __sanitizer_get_current_allocated_bytes();
 #  include <malloc.h>
 #endif
 
+#include "cast/CastAuth.h"
+#include "cast/CastReceiver.h"
+#include "cast/CastReceiverHost.h"
 #include "cast/CastStreamingOffer.h"
 #include "cast/CastStreamingReceiver.h"
+#include "cast_channel.pb.h"
 #include "protocol/AirShowHandler.h"
+#include "protocol/CastCredentials.h"
 #include "security/SecurityManager.h"
 #include "settings/AppSettings.h"
 
@@ -329,6 +337,157 @@ TEST(AirShowHandshake, ApprovalWithoutPromptStillGetsHelloAck) {
     EXPECT_TRUE(c.sock.readLine().contains("HELLO_ACK"));
     handler.stop();
     settings.setRequireApproval(true);
+}
+
+// ── Cast channel (TLS 8009) ───────────────────────────────────────────────────
+
+namespace {
+
+class QuietHost : public cast::CastReceiverHost {
+public:
+    bool canDecode(const std::string&) override { return true; }
+    bool playUrl(const QString&, bool, double, std::function<void(bool)>) override { return false; }
+    void setPaused(bool) override {}
+    bool startStream(const std::string&, const std::string&) override { return true; }
+    void pushVideoFrame(const uint8_t*, size_t, bool) override {}
+    void pushAudioFrame(const uint8_t*, size_t) override {}
+    void stopStream() override {}
+    void requestApproval(const QString&, const QHostAddress&, std::function<void(bool)>) override {
+        ++approvalRequests;  // never answered: like a prompt nobody is looking at
+    }
+    int approvalRequests = 0;
+};
+
+const cast::CastAuthCredentials& castCreds() {
+    static const cast::CastAuthCredentials empty;
+    const auto& c = airshow::castCredentials();
+    return c ? *c : empty;
+}
+
+bool connectTls(QSslSocket& sock, uint16_t port) {
+    sock.setPeerVerifyMode(QSslSocket::VerifyNone);
+    sock.connectToHostEncrypted(QStringLiteral("127.0.0.1"), port);
+    return spinUntil([&] { return sock.isEncrypted(); }, 5000);
+}
+
+} // namespace
+
+// The Cast channel used to accept any 32-bit length prefix and buffer up to 4 GiB
+// per connection, before device auth or approval. Chromium/openscreen cap a
+// CastMessage at 64 KiB; so does CastSession::kMaxMessageSize now.
+TEST(CastFraming, LengthPrefixAbove64KiBClosesConnection) {
+    const auto& creds = castCreds();
+    if (!creds.isAvailableAt(uint64_t(QDateTime::currentSecsSinceEpoch())))
+        GTEST_SKIP() << "built-in Cast credentials unavailable";
+    QuietHost host;
+    cast::CastReceiver receiver(&host, creds);
+    constexpr uint16_t kPort = 18109;
+    ASSERT_TRUE(receiver.start(kPort));
+    QSslSocket sock;
+    ASSERT_TRUE(connectTls(sock, kPort)) << qPrintable(sock.errorString());
+
+    QByteArray hdr;
+    put32(hdr, 0xFFFFFFFFu);
+    sock.write(hdr);
+    const QByteArray chunk(1 << 20, 'c');
+    for (int i = 0; i < 8 && sock.state() == QAbstractSocket::ConnectedState; ++i) {
+        sock.write(chunk);
+        spinFor(30);
+    }
+    EXPECT_TRUE(spinUntil([&] { return sock.state() == QAbstractSocket::UnconnectedState; }, 2000))
+        << "receiver kept buffering a 4 GiB Cast message";
+    receiver.stop();
+}
+
+TEST(CastFraming, GarbageProtobufsAreIgnored) {
+    const auto& creds = castCreds();
+    if (!creds.isAvailableAt(uint64_t(QDateTime::currentSecsSinceEpoch())))
+        GTEST_SKIP() << "built-in Cast credentials unavailable";
+    QuietHost host;
+    cast::CastReceiver receiver(&host, creds);
+    constexpr uint16_t kPort = 18110;
+    ASSERT_TRUE(receiver.start(kPort));
+    QSslSocket sock;
+    ASSERT_TRUE(connectTls(sock, kPort));
+
+    std::mt19937 rng(99);
+    for (int i = 0; i < 2000; ++i) {
+        QByteArray body;
+        const int n = int(rng() % 300);
+        for (int j = 0; j < n; ++j) body.append(char(rng()));
+        QByteArray msg;
+        put32(msg, uint32_t(body.size()));
+        sock.write(msg + body);
+    }
+    // Valid envelope, hostile contents: binary deviceauth with a garbage payload,
+    // JSON payloads that are not objects, and an enormous namespace string.
+    extensions::api::cast_channel::CastMessage m;
+    m.set_protocol_version(extensions::api::cast_channel::CastMessage::CASTV2_1_0);
+    m.set_source_id(std::string(60000, 's'));
+    m.set_destination_id("receiver-0");
+    m.set_namespace_("urn:x-cast:com.google.cast.tp.deviceauth");
+    m.set_payload_type(extensions::api::cast_channel::CastMessage::BINARY);
+    m.set_payload_binary(std::string("\x0a\xff\xff\xff\xff\x0f", 6));
+    std::string s;
+    m.SerializeToString(&s);
+    QByteArray framed;
+    put32(framed, uint32_t(s.size()));
+    sock.write(framed + QByteArray::fromStdString(s));
+    for (const char* json : {"[]", "1", "\"x\"", "{\"type\":[]}", "{\"type\":\"LAUNCH\",\"appId\":{}}"}) {
+        m.set_namespace_("urn:x-cast:com.google.cast.receiver");
+        m.set_source_id("sender-0");
+        m.set_payload_type(extensions::api::cast_channel::CastMessage::STRING);
+        m.set_payload_utf8(json);
+        m.SerializeToString(&s);
+        QByteArray f;
+        put32(f, uint32_t(s.size()));
+        sock.write(f + QByteArray::fromStdString(s));
+    }
+    spinFor(500);
+    receiver.stop();
+    SUCCEED();  // reaching here without an ASan report is the assertion
+}
+
+// Before approval, messages are held in m_heldMessages. They used to have no cap
+// and no timeout, so an unapproved peer could grow receiver memory freely.
+TEST(CastApproval, HeldMessagesAreBoundedAndPeerIsDropped) {
+    const auto& creds = castCreds();
+    if (!creds.isAvailableAt(uint64_t(QDateTime::currentSecsSinceEpoch())))
+        GTEST_SKIP() << "built-in Cast credentials unavailable";
+    QuietHost host;
+    cast::CastReceiver receiver(&host, creds);
+    constexpr uint16_t kPort = 18111;
+    ASSERT_TRUE(receiver.start(kPort));
+    QSslSocket sock;
+    ASSERT_TRUE(connectTls(sock, kPort));
+
+    extensions::api::cast_channel::CastMessage m;
+    m.set_protocol_version(extensions::api::cast_channel::CastMessage::CASTV2_1_0);
+    m.set_source_id("sender-0");
+    m.set_destination_id("receiver-0");
+    m.set_namespace_("urn:x-cast:com.google.cast.media");   // always needs approval
+    m.set_payload_type(extensions::api::cast_channel::CastMessage::STRING);
+    m.set_payload_utf8("{\"type\":\"GET_STATUS\",\"pad\":\"" + std::string(60000, 'p') + "\"}");
+    std::string s;
+    m.SerializeToString(&s);
+    QByteArray f;
+    put32(f, uint32_t(s.size()));
+    f += QByteArray::fromStdString(s);
+
+    spinFor(100);
+    const size_t before = heapInUse();
+    for (int i = 0; i < 1000 && sock.state() == QAbstractSocket::ConnectedState; ++i) {
+        sock.write(f);
+        if (i % 50 == 0) spinFor(10);
+    }
+    spinFor(1000);
+    // Signed: the heap may end up below where it started once the peer is dropped.
+    const auto grown = static_cast<std::ptrdiff_t>(heapInUse()) - static_cast<std::ptrdiff_t>(before);
+    // ~60 MB sent; anything beyond a few MB retained means it is all being held.
+    EXPECT_LT(grown, std::ptrdiff_t(16) << 20) << "held " << (grown >> 20) << " MiB for an unapproved peer";
+    EXPECT_TRUE(spinUntil([&] { return sock.state() == QAbstractSocket::UnconnectedState; }, 2000))
+        << "a peer that floods messages awaiting approval should be dropped";
+    receiver.stop();
 }
 
 // ── Cast Streaming (UDP) ──────────────────────────────────────────────────────
