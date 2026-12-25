@@ -155,18 +155,17 @@ void AirPlayHandler::setSecurityManager(SecurityManager* sm) {
     m_securityManager = sm;
 }
 
-// ── start() ──────────────────────────────────────────────────────────────────
-
-bool AirPlayHandler::start() {
-    if (m_running) {
-        return true;
-    }
-
-    // 1. Wire all RAOP callbacks using file-scope trampoline functions
+raop_callbacks_t AirPlayHandler::makeCallbacks() {
     raop_callbacks_t callbacks{};
     callbacks.cls                   = this;
     callbacks.video_process         = raop_cb_video_process;
     callbacks.audio_process         = raop_cb_audio_process;
+    // UxPlay calls both unconditionally on sleep/wake. A suspended stream
+    // can resume on the same connection, so leave the transport intact.
+    callbacks.video_pause = [](void* cls) {
+        static_cast<AirPlayHandler*>(cls)->onVideoPaused();
+    };
+    callbacks.video_resume = raop_cb_conn_init;
     callbacks.conn_init             = raop_cb_conn_init;
     callbacks.conn_destroy          = raop_cb_conn_destroy;
     callbacks.conn_teardown         = raop_cb_conn_teardown;
@@ -190,6 +189,19 @@ bool AirPlayHandler::start() {
         callbacks.register_client = raop_cb_register_client;
         callbacks.check_register  = raop_cb_check_register;
     }
+
+    return callbacks;
+}
+
+// ── start() ──────────────────────────────────────────────────────────────────
+
+bool AirPlayHandler::start() {
+    if (m_running) {
+        return true;
+    }
+
+    // 1. Wire all RAOP callbacks using file-scope trampoline functions
+    auto callbacks = makeCallbacks();
 
     // 2. Initialise RAOP server
     m_raop = raop_init(&callbacks);
@@ -458,28 +470,25 @@ void AirPlayHandler::onReportClientRequest(char* deviceid, char* /*model*/,
 }
 
 void AirPlayHandler::onConnectionInit() {
-    g_message("AirPlayHandler::onConnectionInit — device='%s' bridge=%p",
-              m_currentDeviceName.c_str(), static_cast<void*>(m_connectionBridge));
-    // Update HUD thread-safely via Qt queued connection (D-10)
-    if (m_connectionBridge) {
-        QString deviceName = QString::fromStdString(m_currentDeviceName);
-        QMetaObject::invokeMethod(m_connectionBridge, [this, deviceName]() {
-            g_message("AirPlayHandler::onConnectionInit — setConnected(true) firing on main thread");
-            m_connectionBridge->setConnected(true, deviceName, QStringLiteral("AirPlay"));
+    if (auto* bridge = m_connectionBridge) {
+        const auto name = QString::fromStdString(m_currentDeviceName);
+        QMetaObject::invokeMethod(bridge, [bridge, name]() {
+            bridge->setConnected(true, name, QStringLiteral("AirPlay"));
+        }, Qt::QueuedConnection);
+    }
+}
+
+void AirPlayHandler::onVideoPaused() {
+    if (auto* bridge = m_connectionBridge) {
+        QMetaObject::invokeMethod(bridge, [bridge]() {
+            if (bridge->protocol() == QStringLiteral("AirPlay"))
+                bridge->setConnected(false);
         }, Qt::QueuedConnection);
     }
 }
 
 void AirPlayHandler::onConnectionDestroy() {
-    g_message("AirPlayHandler::onConnectionDestroy — bridge=%p",
-              static_cast<void*>(m_connectionBridge));
-    // Update HUD thread-safely (D-10, D-11)
-    if (m_connectionBridge) {
-        QMetaObject::invokeMethod(m_connectionBridge, [this]() {
-            g_message("AirPlayHandler::onConnectionDestroy — setConnected(false) firing on main thread");
-            m_connectionBridge->setConnected(false);
-        }, Qt::QueuedConnection);
-    }
+    onVideoPaused();
     // Reset per-session state so next connection starts clean
     m_videoAppsrc  = nullptr;
     m_audioAppsrc  = nullptr;
