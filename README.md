@@ -48,7 +48,8 @@ brings the window forward for the next connection or approval prompt.
 
 For login startup use `airshow --background`. The window starts hidden and hides
 again on disconnect or close. Stop the process to quit (for example with SIGTERM
-on Linux).
+on Linux). On Linux, launching AirShow again from the desktop brings forward
+the running receiver. A second `--background` launch leaves it hidden.
 
 ### Miracast discovery (Linux)
 

@@ -3,6 +3,11 @@
 #include <QDir>
 #include <QQmlContext>
 #include <QStandardPaths>
+#ifdef Q_OS_LINUX
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
+#endif
 #include <QNetworkInterface>
 #include <QTextStream>
 #include <optional>
@@ -261,6 +266,35 @@ int main(int argc, char* argv[]) {
         }
     }
 
+#ifdef Q_OS_LINUX
+    // A login launch and a desktop launch share the same ports. Hold the
+    // lock for the receiver lifetime so only its owner removes stale sockets.
+    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString endpoint = runtime + QStringLiteral("/airshow-activate");
+    QLockFile receiverLock(endpoint + QStringLiteral(".lock"));
+    receiverLock.setStaleLockTime(0);
+    QLocalServer activation;
+    if (!runtime.isEmpty()) {
+        if (!receiverLock.tryLock()) {
+            if (receiverLock.error() != QLockFile::LockFailedError) {
+                qCritical("Cannot lock the AirShow runtime directory");
+                return 1;
+            }
+            if (parser.isSet(QStringLiteral("background"))) return 0;
+            QLocalSocket client;
+            client.connectToServer(endpoint);
+            if (client.waitForConnected(1000)) return 0;
+            qWarning("Cannot activate the running AirShow receiver");
+            return 1;
+        }
+        QLocalServer::removeServer(endpoint);
+        if (!activation.listen(endpoint)) {
+            qCritical("Cannot listen for AirShow activation requests");
+            return 1;
+        }
+    }
+#endif
+
 #ifndef _WIN32
     quitOnSignals(app);
 #endif
@@ -313,6 +347,15 @@ int main(int argc, char* argv[]) {
         qCritical("Failed to start AirShow");
         return 1;
     }
+
+#ifdef Q_OS_LINUX
+    auto* root = window.engine()->rootObjects().first();
+    QObject::connect(&activation, &QLocalServer::newConnection, root, [&activation, root] {
+        while (auto* client = activation.nextPendingConnection())
+            client->deleteLater();
+        QMetaObject::invokeMethod(root, "present");
+    });
+#endif
 
     // Phase 7: Wire SecurityManager to ConnectionBridge (approval dialog state) and
     // expose it as a QML context property so QML can call resolveApproval().
