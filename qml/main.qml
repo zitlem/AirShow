@@ -5,15 +5,24 @@ import AirShow 1.0
 
 Window {
     id: root
-    // D-10: Application launches fullscreen by default on the primary display.
-    // Pass --windowed on the command line to run in a normal window instead.
-    visibility: Qt.application.arguments.indexOf("--windowed") !== -1
-                ? Window.Windowed : Window.FullScreen
+    readonly property bool background: Qt.application.arguments.includes("--background")
+    readonly property bool windowed: Qt.application.arguments.includes("--windowed")
+    visibility: background ? Window.Hidden : windowed ? Window.Windowed : Window.FullScreen
     width: 1280
     height: 720
     color: "black"
     title: "AirShow"
-    visible: true
+    function present() {
+        if (windowed) {
+            if (!visible || visibility === Window.Minimized) showNormal()
+        } else if (visibility !== Window.FullScreen && visibility !== Window.Maximized) {
+            showFullScreen()
+        }
+        if (!active) {
+            raise()
+            requestActivate()
+        }
+    }
 
     // --- Cast screen rotation --------------------------------------------
     // Clockwise quarter-turns of the phone screen: 0=0°, 1=90°, 2=180°, 3=270°.
@@ -30,7 +39,19 @@ Window {
     Connections {
         target: connectionBridge
         function onConnectedChanged(connected) {
-            if (!connected) root.rotationSteps = 0
+            if (connected) {
+                root.present()
+            } else {
+                root.rotationSteps = 0
+                if (!connectionBridge.approvalPending) {
+                    if (root.background) root.hide()
+                    else root.showMinimized()
+                }
+            }
+        }
+        function onApprovalPendingChanged(pending) {
+            if (pending) root.present()
+            else if (root.background && !connectionBridge.connected) root.hide()
         }
     }
 
@@ -224,7 +245,7 @@ Window {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: Qt.quit()
+                onClicked: root.close()
             }
         }
     }

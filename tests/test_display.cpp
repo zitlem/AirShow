@@ -42,6 +42,21 @@ TEST_F(DisplayTest, test_connection_bridge_set_disconnected) {
     EXPECT_TRUE(bridge.protocol().isEmpty());
 }
 
+TEST_F(DisplayTest, OnlySessionTransitionsChangeWindowState) {
+    airshow::ConnectionBridge bridge;
+    QList<bool> changes;
+    QObject::connect(&bridge, &airshow::ConnectionBridge::connectedChanged,
+                     [&](bool connected) { changes.append(connected); });
+    bridge.setConnected(false);
+    bridge.setConnected(true, "Phone", "AirPlay");
+    bridge.setConnected(true, "Renamed", "AirPlay");
+    EXPECT_EQ(bridge.deviceName(), "Renamed");
+    bridge.setConnected(false);
+    bridge.setConnected(false);
+    bridge.setConnected(true, "Tablet", "Cast");
+    EXPECT_EQ(changes, (QList<bool>{true, false, true}));
+}
+
 // DISP-03: SettingsBridge reads receiverName from AppSettings
 TEST_F(DisplayTest, test_settings_bridge_receiver_name) {
     QCoreApplication::setOrganizationName("AirShowTest");

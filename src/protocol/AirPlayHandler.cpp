@@ -143,10 +143,6 @@ AirPlayHandler::~AirPlayHandler() {
 
 void AirPlayHandler::setMediaPipeline(MediaPipeline* pipeline) {
     m_pipeline = pipeline;
-    // Do NOT call initAppsrcPipeline here — the QML video item is not yet available
-    // (sceneGraphInitialized hasn't fired). ReceiverWindow calls initAppsrcPipeline(videoItem)
-    // after the GL context is ready. m_videoAppsrc/m_audioAppsrc are fetched lazily in
-    // onVideoFrame/onAudioFrame via m_pipeline->videoAppsrc() / audioAppsrc().
 }
 
 // ── setSecurityManager() ─────────────────────────────────────────────────────
@@ -326,8 +322,6 @@ void AirPlayHandler::stop() {
 
 void AirPlayHandler::onVideoFrame(void* rawData) {
     auto* data       = static_cast<video_decode_struct*>(rawData);
-    // Fetch appsrc lazily — initAppsrcPipeline is called after sceneGraphInitialized,
-    // which happens after setMediaPipeline. Cache it once available.
     if (!m_videoAppsrc && m_pipeline) {
         m_videoAppsrc = m_pipeline->videoAppsrc();
     }
@@ -363,7 +357,6 @@ void AirPlayHandler::onVideoFrame(void* rawData) {
 
 void AirPlayHandler::onAudioFrame(void* rawData) {
     auto* data        = static_cast<audio_decode_struct*>(rawData);
-    // Fetch appsrc lazily — same deferred-init pattern as onVideoFrame.
     if (!m_audioAppsrc && m_pipeline) {
         m_audioAppsrc = m_pipeline->audioAppsrc();
     }

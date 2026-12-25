@@ -225,6 +225,8 @@ int main(int argc, char* argv[]) {
     // Read by qml/main.qml; declared here so the parser accepts it
     parser.addOption({QStringLiteral("windowed"),
                       QStringLiteral("Run in a normal window instead of full screen.")});
+    parser.addOption({QStringLiteral("background"),
+                      QStringLiteral("Start hidden and keep receiving when the window is closed.")});
     const QCommandLineOption approvalOption(
         QStringList{QStringLiteral("approval")},
         QStringLiteral("How to handle devices that aren't remembered, for this run: 'prompt' "
@@ -243,6 +245,8 @@ int main(int argc, char* argv[]) {
                        "--list-remembered shows), or all of them, then exit."),
         QStringLiteral("device|all")));
     parser.process(app);
+    if (parser.isSet(QStringLiteral("background")))
+        app.setQuitOnLastWindowClosed(false);
 
     std::optional<airshow::SecurityManager::ApprovalMode> approvalMode;
     if (parser.isSet(approvalOption)) {
@@ -304,12 +308,6 @@ int main(int argc, char* argv[]) {
 
     airshow::MediaPipeline pipeline;
     airshow::ReceiverWindow window(pipeline, settings);
-
-    // Pre-register the QML video item slot.
-    // ReceiverWindow::load() calls pipeline.setQmlVideoItem(videoItem) again with
-    // the real QML VideoOutput pointer after sceneGraphInitialized fires.
-    // This pre-call establishes that setQmlVideoItem is part of startup wiring.
-    pipeline.setQmlVideoItem(nullptr);  // will be overridden by ReceiverWindow after QML loads
 
     if (!window.load()) {
         qCritical("Failed to start AirShow");
@@ -381,9 +379,8 @@ int main(int argc, char* argv[]) {
         // Phase 7: Wire SecurityManager for connection approval + RFC1918 filter
         miracastHandler->setSecurityManager(&securityManager);
         // QML video item pointer: nullptr here — the real pointer is stored in
-        // MediaPipeline::m_qmlVideoItem (set by ReceiverWindow after sceneGraphInitialized).
+        // MediaPipeline::m_qmlVideoItem (set by ReceiverWindow::load).
         // MiracastHandler passes m_qmlVideoItem to initMiracastPipeline() at session time.
-        // Same deferred-pointer pattern as pipeline.setQmlVideoItem(nullptr) above.
         miracastHandler->setQmlVideoItem(nullptr);
         protocolManager.addHandler(std::move(miracastHandler));
         // NOTE: addHandler() calls handler->setMediaPipeline(m_pipeline) internally.
