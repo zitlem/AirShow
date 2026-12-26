@@ -4,7 +4,26 @@
 namespace airshow {
 
 ConnectionBridge::ConnectionBridge(QObject* parent)
-    : QObject(parent) {}
+    : QObject(parent) {
+    m_pairingTimer.setSingleShot(true);
+    connect(&m_pairingTimer, &QTimer::timeout, this, &ConnectionBridge::clearPairingPin);
+}
+
+// Pairing precedes SETUP and may use a different socket. A client that
+// abandons pairing never sends a session-end notification.
+void ConnectionBridge::showPairingPin(const QString& pin, int timeoutMs) {
+    if (pin.isEmpty() || m_connected) return;
+    m_pairingPin = pin;
+    m_pairingTimer.start(timeoutMs);
+    emit pairingPinChanged();
+}
+
+void ConnectionBridge::clearPairingPin() {
+    if (m_pairingPin.isEmpty()) return;
+    m_pairingTimer.stop();
+    m_pairingPin.clear();
+    emit pairingPinChanged();
+}
 
 // ---------------------------------------------------------------------------
 // Connection state
@@ -30,6 +49,7 @@ void ConnectionBridge::setConnected(bool connected,
         m_protocol   = protocol;
     }
 
+    if (connected) clearPairingPin();
     if (changed) emit connectedChanged(m_connected);
     emit deviceNameChanged(m_deviceName);
     emit protocolChanged(m_protocol);

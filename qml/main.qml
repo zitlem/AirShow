@@ -24,6 +24,11 @@ Window {
         }
     }
 
+    function hideIfIdle() {
+        if (background && !connectionBridge.connected && !connectionBridge.approvalPending
+                && !connectionBridge.pairingPin) hide()
+    }
+
     // --- Cast screen rotation --------------------------------------------
     // Clockwise quarter-turns of the phone screen: 0=0°, 1=90°, 2=180°, 3=270°.
     // Rotate controls step either clockwise or anticlockwise through all four
@@ -43,12 +48,16 @@ Window {
                 root.present()
             } else {
                 root.rotationSteps = 0
-                if (root.background && !connectionBridge.approvalPending) root.hide()
+                root.hideIfIdle()
             }
         }
         function onApprovalPendingChanged(pending) {
             if (pending) root.present()
-            else if (root.background && !connectionBridge.connected) root.hide()
+            else root.hideIfIdle()
+        }
+        function onPairingPinChanged() {
+            if (connectionBridge.pairingPin) root.present()
+            else root.hideIfIdle()
         }
     }
 

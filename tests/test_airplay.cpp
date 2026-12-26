@@ -163,3 +163,16 @@ TEST(AirPlayPinTest, DnssdAdvertisesPasswordInPinMode) {
 }
 
 } // namespace
+
+TEST(AirPlayHandlerTest, PinRequestReachesUiBeforeSetup) {
+    int argc = 1;
+    char name[] = "test_airplay";
+    char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    airshow::ConnectionBridge bridge;
+    airshow::AirPlayHandler handler(&bridge, nullptr, "AA:BB:CC:DD:EE:FF", "");
+    handler.onDisplayPin("0421");
+    app.processEvents();
+    EXPECT_EQ(bridge.pairingPin(), "0421");
+    EXPECT_FALSE(bridge.isConnected());
+}

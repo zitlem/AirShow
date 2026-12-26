@@ -43,3 +43,30 @@ int main(int argc, char** argv) {
     qmlRegisterType<airshow::VideoFrameSink>("AirShow", 1, 0, "VideoFrameSink");
     return RUN_ALL_TESTS();
 }
+
+TEST_F(WindowTest, AbandonedPairingExpiresWithoutSetup) {
+    bridge.showPairingPin("0421", 10);
+    ASSERT_TRUE(window->isVisible());
+    auto* label = window->findChild<QQuickItem*>("pairingPin");
+    ASSERT_NE(label, nullptr);
+    EXPECT_TRUE(label->isVisible());
+    EXPECT_EQ(label->property("text").toString(), "0421");
+    QEventLoop loop;
+    QObject::connect(&bridge, &airshow::ConnectionBridge::pairingPinChanged, &loop, &QEventLoop::quit);
+    QTimer::singleShot(1000, &loop, &QEventLoop::quit);
+    loop.exec();
+    EXPECT_TRUE(bridge.pairingPin().isEmpty());
+    EXPECT_EQ(window->isVisible(), !background);
+}
+
+TEST_F(WindowTest, PairingAndApprovalKeepEachOtherVisible) {
+    bridge.showPairingPin("0421");
+    bridge.showApprovalRequest("1", "Phone", "AirPlay");
+    bridge.clearApprovalRequest();
+    EXPECT_TRUE(window->isVisible());
+    bridge.setConnected(true, "Phone", "AirPlay");
+    EXPECT_TRUE(bridge.pairingPin().isEmpty());
+    EXPECT_TRUE(window->isVisible());
+    bridge.setConnected(false);
+    EXPECT_EQ(window->isVisible(), !background);
+}

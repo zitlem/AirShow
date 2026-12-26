@@ -591,17 +591,11 @@ int AirPlayHandler::raopPinValue(const std::string& pin) {
 
 // ── onDisplayPin() ───────────────────────────────────────────────────────────
 //
-// Invoked by raop_cb_display_pin when UxPlay activates PIN pairing mode.
-// The PIN to display is already stored in AppSettings (via SecurityManager::pin()).
-// IdleScreen.qml shows appSettings.pin automatically when appSettings.pinEnabled is true.
-// This callback is a no-op in AirShow's architecture — the PIN display is driven
-// by QML property bindings, not by runtime UxPlay notifications.
-//
 void AirPlayHandler::onDisplayPin(const std::string& pin) {
-    // Log the PIN for debugging; display is handled by IdleScreen.qml binding to
-    // appSettings.pin and appSettings.pinEnabled (Phase 7 Plan 03 / D-05, D-14).
-    if (!pin.empty()) {
-        g_debug("AirPlayHandler::onDisplayPin — UxPlay PIN pairing code: %s", pin.c_str());
+    if (auto* bridge = m_connectionBridge) {
+        QMetaObject::invokeMethod(bridge, [bridge, code = QString::fromStdString(pin)] {
+            bridge->showPairingPin(code);
+        }, Qt::QueuedConnection);
     }
 }
 
