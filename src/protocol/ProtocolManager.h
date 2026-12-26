@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace airshow {
@@ -22,6 +23,9 @@ public:
 
     // Stop all registered handlers.
     void stopAll();
+
+    // End the session shown in the receiver window, keeping listeners alive.
+    void endSession(const std::string& protocol);
 
     // Number of registered handlers.
     std::size_t handlerCount() const;

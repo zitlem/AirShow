@@ -1,0 +1,43 @@
+--- a/raop.c
++++ b/raop.c
+@@ -180,8 +180,4 @@
+     conn->have_active_remote = false;
+     
+-    if (raop->callbacks.conn_init) {
+-        raop->callbacks.conn_init(raop->callbacks.cls);
+-    }
+-
+     return conn;
+ }
+@@ -550,8 +546,4 @@
+     logger_log(raop->logger, LOGGER_DEBUG, "Destroying connection");
+
+-    if (raop->callbacks.conn_destroy) {
+-        raop->callbacks.conn_destroy(raop->callbacks.cls);
+-    }
+-
+     if (conn->raop_rtp) {
+         /* This is done in case TEARDOWN was not called */
+@@ -564,4 +556,9 @@
+     if (conn->raop_ntp) {
+         raop_ntp_destroy(conn->raop_ntp);
++        /* Only SETUP creates this clock. Ignore probes, and join both
++         * media threads before the receiver resets its session state. */
++        if (raop->callbacks.conn_destroy) {
++            raop->callbacks.conn_destroy(raop->callbacks.cls);
++        }
+     }
+
+--- a/raop_handlers.h
++++ b/raop_handlers.h
+@@ -921,4 +921,10 @@
+                                                      conn->raop_ntp, remote, conn->remotelen, aeskey);
+
++        /* Notify the receiver only for an admitted session, never on a
++         * TCP accept (e.g. /info or a device browsing the picker). */
++        if (raop->callbacks.conn_init) {
++            raop->callbacks.conn_init(raop->callbacks.cls);
++        }
++
+         /* the event port is not used in mirror mode or audio mode */
+         unsigned short event_port = 0;

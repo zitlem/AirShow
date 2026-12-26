@@ -59,6 +59,7 @@ public:
     // ProtocolHandler interface
     bool        start() override;
     void        stop() override;
+    void        endSession() override;
     std::string name() const override { return "miracast"; }
     bool        isRunning() const override { return m_running; }
     State       state() const { return m_state; }

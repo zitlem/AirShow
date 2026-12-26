@@ -57,13 +57,13 @@ Item {
         }
 
         // PIN display — SEC-02 / D-05 / D-14
-        // Visible only when pinEnabled is true and pin is non-empty.
+        // UxPlay may supply a temporary PIN instead of the configured one.
         // Renders below the waiting text so new devices can enter the PIN.
         Item {
             anchors.horizontalCenter: parent.horizontalCenter
             width: pinColumn.width
             height: pinColumn.height
-            visible: appSettings.pinEnabled && appSettings.pin.length > 0
+            visible: pinText.text.length > 0
 
             Column {
                 id: pinColumn
@@ -82,7 +82,9 @@ Item {
 
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: appSettings.pin
+                    id: pinText
+                    objectName: "pairingPin"
+                    text: connectionBridge.pairingPin || (appSettings.pinEnabled ? appSettings.pin : "")
                     color: "white"
                     font.pixelSize: 48
                     font.bold: true

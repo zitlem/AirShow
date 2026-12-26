@@ -40,6 +40,25 @@ Prebuilt builds are on the [Releases](https://github.com/zitlem/AirShow/releases
 
 Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow uses the system's mDNS service where there is one (macOS, Avahi on Linux, Bonjour on Windows if installed) and otherwise answers mDNS itself with its built-in responder. On Windows, allow AirShow through the firewall on private networks when asked.
 
+### Receiver window
+
+A manual launch opens the idle screen in full screen (or in a normal window
+with `--windowed`). After a session the idle screen stays visible with the
+receiver name and any configured PIN.
+
+For login startup use `airshow --background`. The window starts hidden and
+comes forward for a connection, an AirPlay pairing PIN or an approval prompt.
+If pairing does not lead to a session, the PIN display times out after one
+minute. Unanswered approval prompts expire after 15 seconds for AirPlay and
+DLNA, or 60 seconds for Cast. The window hides again when there is no active
+session, pairing prompt or approval request.
+
+In background mode, closing the window ends the current session, including
+audio playback, and hides the window. AirShow stays ready for the next sender.
+Stop the process to quit (for example with SIGTERM on Linux). On Linux,
+launching AirShow again from the desktop brings forward the running receiver.
+A second `--background` launch leaves it hidden.
+
 ### Miracast discovery (Linux)
 
 Windows only lists a wireless display in **Connect** (Win+K) after it has seen the display over Wi-Fi Direct. The stream itself then runs over your normal network. On Linux, AirShow asks wpa_supplicant to answer Windows' Wi-Fi Direct scans. Your Wi-Fi connection is not touched. This is **on by default** and needs:

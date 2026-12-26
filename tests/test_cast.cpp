@@ -29,6 +29,8 @@
 
 // Project headers
 #include "protocol/CastHandler.h"
+#include "security/SecurityManager.h"
+#include "settings/AppSettings.h"
 #include <QUrl>
 #include <QTemporaryDir>
 #include "protocol/CastCredentials.h"
@@ -919,8 +921,18 @@ TEST(CastReceiverTest, StandaloneHostAuthAndApproval) {
     ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
     EXPECT_EQ(statusOf(got[0])["type"].toString(), "LOAD_FAILED");
 
-    sock.disconnectFromHost();
-    ASSERT_TRUE(spinUntil([&] { return host.connected == 0; }));
+    // Closing the receiver window with active media must stop playback and
+    // disconnect the sender, while leaving the TLS listener available.
+    host.playOk = true;
+    sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media",
+        R"({"type":"LOAD","requestId":10,"media":{"contentId":"http://10.0.0.2:8010/u"}})"));
+    ASSERT_TRUE(spinUntil([&] { return host.played.size() == 3; }));
+    const int stops = host.stops;
+    receiver.endSession();
+    ASSERT_TRUE(spinUntil([&] { return sock.state() == QAbstractSocket::UnconnectedState; }));
+    EXPECT_EQ(host.connected, 0);
+    EXPECT_EQ(host.stops, stops + 1);
+    EXPECT_TRUE(receiver.isRunning());
 
     receiver.stop();
 }
@@ -1053,4 +1065,28 @@ TEST(CastHandlerTest, PlaysAStreamWithOnlyAudioOrOnlyVideo) {
             << (video ? "video only" : "audio only");
         handler.stopStream();
     }
+}
+
+TEST(CastReceiverTest, SessionEndingDismissesItsUnansweredPrompt) {
+    airshow::AppSettings settings;
+    airshow::SecurityManager security(settings);
+    security.setApprovalMode(airshow::SecurityManager::ApprovalMode::Prompt);
+    airshow::ConnectionBridge bridge;
+    QObject::connect(&security, &airshow::SecurityManager::requestApproval,
+                     &bridge, &airshow::ConnectionBridge::showApprovalRequest);
+    QObject::connect(&security, &airshow::SecurityManager::approvalFinished,
+                     &bridge, &airshow::ConnectionBridge::clearApprovalRequest);
+    airshow::CastHandler handler(&bridge);
+    handler.setSecurityManager(&security);
+    airshow::cast::CastSession session(new QSslSocket, &handler, nullptr);
+    bool called = false;
+    handler.requestSessionApproval(&session, "Sender", QHostAddress("127.0.0.2"),
+                                   [&](bool) { called = true; });
+    ASSERT_TRUE(bridge.isApprovalPending());
+    const QString id = bridge.pendingRequestId();
+    // Same signal as CastSession's transport timeout.
+    emit session.finished();
+    EXPECT_FALSE(bridge.isApprovalPending());
+    security.resolveApproval(id, false);
+    EXPECT_FALSE(called);
 }

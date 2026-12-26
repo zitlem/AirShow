@@ -739,6 +739,10 @@ void MiracastHandler::onRtspDisconnected() {
 
 // ── Helper methods ─────────────────────────────────────────────────────────────
 
+void MiracastHandler::endSession() {
+    if (m_state == State::Streaming) teardown();
+}
+
 void MiracastHandler::teardown() {
     // Only a session that reached the HUD may clear it: another protocol may own it
     const bool wasStreaming = m_state == State::Streaming;

@@ -42,7 +42,6 @@ bool ReceiverWindow::load() {
     auto* settingsBridge = new SettingsBridge(m_settings, &m_engine);
     m_engine.rootContext()->setContextProperty("appSettings", settingsBridge);
 
-    // Load QML (GstGLQt6VideoItem is now registered, all context properties set)
     m_engine.load(QUrl(QStringLiteral("qrc:/qt/qml/AirShow/qml/main.qml")));
 
     if (m_engine.rootObjects().isEmpty()) {
@@ -50,45 +49,27 @@ bool ReceiverWindow::load() {
         return false;
     }
 
-    // qml6glsink needs the QQuickWindow's OpenGL context, which doesn't exist
-    // until the scene graph is initialized. Connect to that signal and defer
-    // pipeline init until the GL context is ready.
-    QObject* rootObject = m_engine.rootObjects().first();
-    auto* window = qobject_cast<QQuickWindow*>(rootObject);
-    if (window) {
-        QObject::connect(window, &QQuickWindow::sceneGraphInitialized,
-                         [this, rootObject]() {
-            if (m_pipelineInitialized) return;
-            m_pipelineInitialized = true;
-
-            auto* videoItem = rootObject->findChild<VideoFrameSink*>("videoItem");
-            if (!videoItem) {
-                qWarning("ReceiverWindow — could not find VideoFrameSink named 'videoItem'");
-                return;
-            }
-
-            // Store the QML video item pointer (startup wiring; video goes via the frame callback).
-            m_pipeline.setQmlVideoItem(videoItem);
-
-            // Wire decoded video frames from GStreamer appsink → VideoFrameSink.
-            // The callback runs on GStreamer's streaming thread; VideoFrameSink::pushFrame()
-            // is thread-safe (mutex + QueuedConnection invokeMethod).
-            m_pipeline.setVideoFrameCallback([videoItem](QImage frame) {
-                videoItem->pushFrame(frame);
-            });
-
-            // Phase 4: build the appsrc pipeline. No GL context dependency — appsink
-            // delivers RGBA frames to VideoFrameSink via CPU memory, no GL involved.
-            if (!m_pipeline.initAppsrcPipeline(videoItem)) {
-                qWarning("ReceiverWindow — MediaPipeline::initAppsrcPipeline() failed");
-                return;
-            }
-        });
-    } else {
+    auto* window = qobject_cast<QQuickWindow*>(m_engine.rootObjects().first());
+    if (!window) {
         qWarning("ReceiverWindow::load — root object is not a QQuickWindow");
         return false;
     }
 
+    // A hidden window has no scene graph yet. The appsink delivers CPU
+    // images, so wire it on the GUI thread before any receiver can connect.
+    auto* videoItem = window->findChild<VideoFrameSink*>("videoItem");
+    if (!videoItem) {
+        qWarning("ReceiverWindow — could not find VideoFrameSink named 'videoItem'");
+        return false;
+    }
+    m_pipeline.setQmlVideoItem(videoItem);
+    m_pipeline.setVideoFrameCallback([videoItem](QImage frame) {
+        videoItem->pushFrame(frame);
+    });
+    if (!m_pipeline.initAppsrcPipeline(videoItem)) {
+        qWarning("ReceiverWindow — MediaPipeline::initAppsrcPipeline() failed");
+        return false;
+    }
     return true;
 }
 

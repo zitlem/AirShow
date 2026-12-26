@@ -16,6 +16,7 @@
 #include <QMetaObject>
 #include <QSemaphore>
 #include <QUuid>
+#include <QTimer>
 #include <algorithm>
 
 namespace airshow {
@@ -164,6 +165,8 @@ bool SecurityManager::checkConnection(const QString& deviceName,
 
     // Dispatch to Qt event loop (QueuedConnection marshals across thread boundary)
     QMetaObject::invokeMethod(this, [this, req]() {
+        // The request may have expired while the GUI was busy.
+        if (req->decision != ApprovalRequest::Decision::Pending) return;
         m_pendingRequests[req->requestId] = req;
         emit requestApproval(req->requestId, req->deviceName, req->protocol);
     }, Qt::QueuedConnection);
@@ -173,7 +176,17 @@ bool SecurityManager::checkConnection(const QString& deviceName,
     bool acquired = false;
     for (int waited = 0; !acquired && !m_stopping && waited < m_approvalTimeoutMs; waited += 100)
         acquired = req->semaphore.tryAcquire(1, std::min(100, m_approvalTimeoutMs - waited));
-    return acquired && req->approved;
+    if (!acquired) {
+        auto pending = ApprovalRequest::Decision::Pending;
+        if (req->decision.compare_exchange_strong(pending, ApprovalRequest::Decision::Denied)) {
+            QMetaObject::invokeMethod(this, [this, req] {
+                if (m_pendingRequests.remove(req->requestId))
+                    emit approvalFinished(req->requestId);
+            }, Qt::QueuedConnection);
+            return false;
+        }
+    }
+    return req->decision == ApprovalRequest::Decision::Approved;
 }
 
 // Alias so tests can refer to the synchronous variant by an explicit name
@@ -191,20 +204,30 @@ bool SecurityManager::checkConnectionSync(const QString& deviceName,
 // stored and invoked when resolveApproval() is called from QML.
 // ---------------------------------------------------------------------------
 
-void SecurityManager::checkConnectionAsync(const QString& deviceName,
-                                           const QString& protocol,
-                                           const QString& deviceIdentifier,
-                                           std::function<void(bool)> callback) {
+QString SecurityManager::checkConnectionAsync(const QString& deviceName,
+                                              const QString& protocol,
+                                              const QString& deviceIdentifier,
+                                              std::function<void(bool)> callback, int timeoutMs) {
     if (const auto decided = decideWithoutPrompt(deviceName, protocol, deviceIdentifier)) {
         if (callback) callback(*decided);
-        return;
+        return {};
     }
 
     // Prompt required — store callback and emit signal
     QString requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_asyncCallbacks[requestId] =
         AsyncRequest{std::move(callback), deviceIdentifier, deviceName, protocol};
+    if (timeoutMs > 0) {
+        QTimer::singleShot(timeoutMs, Qt::PreciseTimer, this, [this, requestId] {
+            resolveApproval(requestId, false);
+        });
+    }
     emit requestApproval(requestId, deviceName, protocol);
+    return requestId;
+}
+
+void SecurityManager::cancelApproval(const QString& requestId) {
+    if (m_asyncCallbacks.remove(requestId)) emit approvalFinished(requestId);
 }
 
 // ---------------------------------------------------------------------------
@@ -219,12 +242,16 @@ void SecurityManager::resolveApproval(const QString& requestId, bool approved) {
     auto syncIt = m_pendingRequests.find(requestId);
     if (syncIt != m_pendingRequests.end()) {
         auto req = syncIt.value();
+        using Decision = ApprovalRequest::Decision;
+        auto pending = Decision::Pending;
+        const auto answer = approved ? Decision::Approved : Decision::Denied;
+        if (!req->decision.compare_exchange_strong(pending, answer)) return;
         m_pendingRequests.erase(syncIt);
-        req->approved = approved;
         if (approved && !req->deviceIdentifier.isEmpty()) {
             m_settings.addTrustedDevice(req->deviceIdentifier, req->deviceName, req->protocol);
         }
         req->semaphore.release(1);  // Unblocks the protocol callback thread
+        emit approvalFinished(requestId);
         return;
     }
 
@@ -237,6 +264,7 @@ void SecurityManager::resolveApproval(const QString& requestId, bool approved) {
             m_settings.addTrustedDevice(req.deviceIdentifier, req.deviceName, req.protocol);
         }
         if (req.callback) req.callback(approved);
+        emit approvalFinished(requestId);
     }
 }
 

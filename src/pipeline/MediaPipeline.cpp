@@ -390,6 +390,14 @@ GstElement* MediaPipeline::createVideoSink(const char* name, bool realtime)
     return sink;
 }
 
+// Drop buffered video and audio without replacing the shared appsrc objects.
+void MediaPipeline::resetAppsrc() {
+    if (!m_pipeline || !m_videoAppsrc) return;
+    gst_element_set_state(m_pipeline, GST_STATE_READY);
+    if (gst_element_set_state(m_pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+        g_warning("MediaPipeline: could not restart appsrc after disconnect");
+}
+
 bool MediaPipeline::initAppsrcPipeline(void* qmlVideoItem) {
     // Phase 4 appsrc-based pipeline for receiving live AirPlay A/V frames (D-03).
     //
