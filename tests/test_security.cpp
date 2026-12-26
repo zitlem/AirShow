@@ -12,6 +12,8 @@
 #include <QTemporaryDir>
 #include <QSettings>
 #include <QTimer>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <atomic>
 #include <thread>
 
@@ -521,4 +523,47 @@ TEST_F(SecurityManagerCheckTest, PromptModeOverridesSetting) {
                      }, Qt::DirectConnection);
     manager->checkConnectionAsync("Phone", "Miracast", "wifi-direct:aa", [](bool) {});
     EXPECT_EQ(prompts, 1);
+}
+
+TEST_F(SecurityManagerCheckTest, TimeoutDismissesPromptAndRejectsLateApproval) {
+    settings->setRequireApproval(true);
+    QString shown, finished;
+    QObject::connect(manager.get(), &airshow::SecurityManager::requestApproval,
+                     [&](const QString& id) { shown = id; });
+    QObject::connect(manager.get(), &airshow::SecurityManager::approvalFinished,
+                     [&](const QString& id) { finished = id; });
+    bool allowed = true;
+    std::thread worker([&] {
+        allowed = manager->checkConnection("Phone", "AirPlay", "expired");
+    });
+    QElapsedTimer timer;
+    timer.start();
+    while (shown.isEmpty() && timer.elapsed() < 1000)
+        QCoreApplication::processEvents();
+    worker.join();
+    EXPECT_FALSE(allowed);
+    ASSERT_FALSE(shown.isEmpty());
+    // Simulate a click already queued ahead of the timeout notification.
+    manager->resolveApproval(shown, true);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(finished, shown);
+    EXPECT_FALSE(settings->trustedDevices().contains("expired"));
+}
+
+TEST_F(SecurityManagerCheckTest, AsyncTimeoutDeniesOnceAndDiscardsCallback) {
+    settings->setRequireApproval(true);
+    QEventLoop loop;
+    QString finished;
+    QObject::connect(manager.get(), &airshow::SecurityManager::approvalFinished,
+                     [&](const QString& id) { finished = id; loop.quit(); });
+    QList<bool> answers;
+    const auto id = manager->checkConnectionAsync("Phone", "Cast", "expired",
+        [&](bool answer) { answers.append(answer); }, 10);
+    QTimer::singleShot(1000, &loop, &QEventLoop::quit);
+    loop.exec();
+    EXPECT_FALSE(id.isEmpty());
+    EXPECT_EQ(finished, id);
+    manager->resolveApproval(id, true);
+    EXPECT_EQ(answers, QList<bool>{false});
+    EXPECT_FALSE(settings->trustedDevices().contains("expired"));
 }

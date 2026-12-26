@@ -42,19 +42,22 @@ Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow u
 
 ### Receiver window
 
-A manual launch opens the idle screen in full screen (or in a normal window with
-`--windowed`). After a session the idle screen stays visible. AirShow keeps listening and
-brings the window forward for the next connection or approval prompt.
+A manual launch opens the idle screen in full screen (or in a normal window
+with `--windowed`). After a session the idle screen stays visible with the
+receiver name and any configured PIN.
 
-For login startup use `airshow --background`. The window starts hidden and hides
-again on disconnect. Closing the window ends the current session, including
+For login startup use `airshow --background`. The window starts hidden and
+comes forward for a connection, an AirPlay pairing PIN or an approval prompt.
+If pairing does not lead to a session, the PIN display times out after one
+minute. Unanswered approval prompts expire after 15 seconds for AirPlay and
+DLNA, or 60 seconds for Cast. The window hides again when there is no active
+session, pairing prompt or approval request.
+
+In background mode, closing the window ends the current session, including
 audio playback, and hides the window. AirShow stays ready for the next sender.
-
-When AirPlay asks for a PIN, the receiver shows
-the code before the session starts. If no session follows, the window hides
-after one minute unless an approval prompt is still open. Stop the process to quit (for example with SIGTERM
-on Linux). On Linux, launching AirShow again from the desktop brings forward
-the running receiver. A second `--background` launch leaves it hidden.
+Stop the process to quit (for example with SIGTERM on Linux). On Linux,
+launching AirShow again from the desktop brings forward the running receiver.
+A second `--background` launch leaves it hidden.
 
 ### Miracast discovery (Linux)
 

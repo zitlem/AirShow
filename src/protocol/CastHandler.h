@@ -37,6 +37,8 @@ public:
     bool acceptPeer(const QHostAddress& peer) override;
     void requestApproval(const QString& senderName, const QHostAddress& peer,
                          std::function<void(bool)> done) override;
+    void requestSessionApproval(cast::CastSession* session, const QString& senderName,
+                                const QHostAddress& peer, std::function<void(bool)> done) override;
     void senderConnected(const QString& senderName) override;
     void senderDisconnected() override;
     bool canDecode(const std::string& codec) override;

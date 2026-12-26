@@ -74,8 +74,9 @@ void ConnectionBridge::showApprovalRequest(const QString& requestId,
     emit approvalPendingChanged(true);
 }
 
-void ConnectionBridge::clearApprovalRequest()
+void ConnectionBridge::clearApprovalRequest(const QString& requestId)
 {
+    if (!m_approvalPending || requestId != m_pendingRequestId) return;
     m_pendingRequestId  = {};
     m_pendingDeviceName = {};
     m_pendingProtocol   = {};

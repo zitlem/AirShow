@@ -362,6 +362,8 @@ int main(int argc, char* argv[]) {
     QObject::connect(&securityManager, &airshow::SecurityManager::requestApproval,
                      window.connectionBridge(),
                      &airshow::ConnectionBridge::showApprovalRequest);
+    QObject::connect(&securityManager, &airshow::SecurityManager::approvalFinished,
+                     window.connectionBridge(), &airshow::ConnectionBridge::clearApprovalRequest);
     window.engine()->rootContext()->setContextProperty(
         QStringLiteral("securityManager"), &securityManager);
 

@@ -180,8 +180,8 @@ void CastSession::requestApproval() {
     const QHostAddress peer = m_socket ? m_socket->peerAddress() : QHostAddress();
     // The session can be destroyed (sender disconnects) while the prompt is open.
     QPointer<CastSession> self(this);
-    m_host->requestApproval(
-        name, peer,
+    m_host->requestSessionApproval(
+        this, name, peer,
         [self](bool approved) {
             if (self) self->onApprovalResolved(approved);
         });

@@ -62,7 +62,7 @@ TEST_F(WindowTest, AbandonedPairingExpiresWithoutSetup) {
 TEST_F(WindowTest, PairingAndApprovalKeepEachOtherVisible) {
     bridge.showPairingPin("0421");
     bridge.showApprovalRequest("1", "Phone", "AirPlay");
-    bridge.clearApprovalRequest();
+    bridge.clearApprovalRequest("1");
     EXPECT_TRUE(window->isVisible());
     bridge.setConnected(true, "Phone", "AirPlay");
     EXPECT_TRUE(bridge.pairingPin().isEmpty());
@@ -87,4 +87,21 @@ TEST_F(WindowTest, BackgroundCloseRequestsSessionEndBeforeHiding) {
         bridge.setConnected(true, "New sender", "AirPlay");
         EXPECT_TRUE(window->isVisible());
     }
+}
+
+TEST_F(WindowTest, OnlyTheCurrentApprovalCanDismissTheWindow) {
+    bridge.showApprovalRequest("old", "A", "DLNA");
+    bridge.showApprovalRequest("new", "B", "Cast");
+    bridge.clearApprovalRequest("old");
+    EXPECT_EQ(bridge.pendingRequestId(), "new");
+    EXPECT_TRUE(window->isVisible());
+    bridge.clearApprovalRequest("new");
+    EXPECT_FALSE(bridge.isApprovalPending());
+    EXPECT_TRUE(bridge.pendingDeviceName().isEmpty());
+    EXPECT_EQ(window->isVisible(), !background);
+
+    bridge.setConnected(true, "Phone", "AirPlay");
+    bridge.showApprovalRequest("third", "C", "DLNA");
+    bridge.clearApprovalRequest("third");
+    EXPECT_TRUE(window->isVisible());
 }

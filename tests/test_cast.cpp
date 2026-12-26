@@ -29,6 +29,8 @@
 
 // Project headers
 #include "protocol/CastHandler.h"
+#include "security/SecurityManager.h"
+#include "settings/AppSettings.h"
 #include <QUrl>
 #include <QTemporaryDir>
 #include "protocol/CastCredentials.h"
@@ -1063,4 +1065,28 @@ TEST(CastHandlerTest, PlaysAStreamWithOnlyAudioOrOnlyVideo) {
             << (video ? "video only" : "audio only");
         handler.stopStream();
     }
+}
+
+TEST(CastReceiverTest, SessionEndingDismissesItsUnansweredPrompt) {
+    airshow::AppSettings settings;
+    airshow::SecurityManager security(settings);
+    security.setApprovalMode(airshow::SecurityManager::ApprovalMode::Prompt);
+    airshow::ConnectionBridge bridge;
+    QObject::connect(&security, &airshow::SecurityManager::requestApproval,
+                     &bridge, &airshow::ConnectionBridge::showApprovalRequest);
+    QObject::connect(&security, &airshow::SecurityManager::approvalFinished,
+                     &bridge, &airshow::ConnectionBridge::clearApprovalRequest);
+    airshow::CastHandler handler(&bridge);
+    handler.setSecurityManager(&security);
+    airshow::cast::CastSession session(new QSslSocket, &handler, nullptr);
+    bool called = false;
+    handler.requestSessionApproval(&session, "Sender", QHostAddress("127.0.0.2"),
+                                   [&](bool) { called = true; });
+    ASSERT_TRUE(bridge.isApprovalPending());
+    const QString id = bridge.pendingRequestId();
+    // Same signal as CastSession's transport timeout.
+    emit session.finished();
+    EXPECT_FALSE(bridge.isApprovalPending());
+    security.resolveApproval(id, false);
+    EXPECT_FALSE(called);
 }

@@ -1,6 +1,7 @@
 #include "protocol/CastHandler.h"
 #include "protocol/CastCredentials.h"
 #include "cast/CastReceiver.h"
+#include "cast/CastSession.h"
 #include "pipeline/MediaPipeline.h"
 #include "security/SecurityManager.h"
 #include "ui/ConnectionBridge.h"
@@ -68,12 +69,23 @@ bool CastHandler::acceptPeer(const QHostAddress& peer) {
 
 void CastHandler::requestApproval(const QString& senderName, const QHostAddress& peer,
                                   std::function<void(bool)> done) {
+    requestSessionApproval(nullptr, senderName, peer, std::move(done));
+}
+
+void CastHandler::requestSessionApproval(cast::CastSession* session, const QString& senderName,
+                                         const QHostAddress& peer, std::function<void(bool)> done) {
     if (!m_securityManager) {
         done(true);
         return;
     }
-    m_securityManager->checkConnectionAsync(senderName, QStringLiteral("Cast"),
-                                            peer.toString(), std::move(done));
+    // Bound the UI wait even with a receiver that has no transport timeout.
+    // If the session gives up first, retire only its own prompt.
+    const auto id = m_securityManager->checkConnectionAsync(
+        senderName, QStringLiteral("Cast"), peer.toString(), std::move(done), 60000);
+    if (!session || id.isEmpty()) return;
+    auto cancel = [security = m_securityManager, id] { security->cancelApproval(id); };
+    connect(session, &cast::CastSession::finished, m_securityManager, cancel);
+    connect(session, &QObject::destroyed, m_securityManager, cancel);
 }
 
 // ── Session state → HUD ───────────────────────────────────────────────────────

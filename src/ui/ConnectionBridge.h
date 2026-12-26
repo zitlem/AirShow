@@ -75,10 +75,8 @@ public:
                              const QString& deviceName,
                              const QString& protocol);
 
-    // Clears all pending approval properties and emits approvalPendingChanged(false).
-    // Called after the user has approved or denied (QML triggers resolveApproval
-    // on SecurityManager, then calls clearApprovalRequest via an invokable or slot).
-    Q_INVOKABLE void clearApprovalRequest();
+    // An older request may expire while a newer prompt is visible.
+    void clearApprovalRequest(const QString& requestId);
 
 signals:
     // Connection state signals
