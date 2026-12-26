@@ -314,3 +314,17 @@ target_link_libraries(test_security_hardening PRIVATE
   GTest::gtest_main
   Qt6::Core Qt6::Gui Qt6::Network PkgConfig::GST OpenSSL::SSL OpenSSL::Crypto)
 gtest_discover_tests(test_security_hardening TEST_SUFFIX "" PROPERTIES TIMEOUT 60)
+
+# Load the actual receiver window without starting the network or media backends.
+add_executable(test_window
+  test_window.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/ConnectionBridge.cpp
+  ${CMAKE_SOURCE_DIR}/src/ui/VideoFrameSink.cpp
+)
+target_include_directories(test_window PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_window PRIVATE MAIN_QML="${CMAKE_SOURCE_DIR}/qml/main.qml")
+target_link_libraries(test_window PRIVATE GTest::gtest Qt6::Quick)
+add_test(NAME Window.Manual COMMAND test_window --windowed)
+add_test(NAME Window.Background COMMAND test_window --background)
+set_tests_properties(Window.Manual Window.Background PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 30)

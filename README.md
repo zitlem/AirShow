@@ -43,7 +43,7 @@ Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow u
 ### Receiver window
 
 A manual launch opens the idle screen in full screen (or in a normal window with
-`--windowed`). After a session the window minimizes. AirShow keeps listening and
+`--windowed`). After a session the idle screen stays visible. AirShow keeps listening and
 brings the window forward for the next connection or approval prompt.
 
 For login startup use `airshow --background`. The window starts hidden and hides

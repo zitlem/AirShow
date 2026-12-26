@@ -43,10 +43,7 @@ Window {
                 root.present()
             } else {
                 root.rotationSteps = 0
-                if (!connectionBridge.approvalPending) {
-                    if (root.background) root.hide()
-                    else root.showMinimized()
-                }
+                if (root.background && !connectionBridge.approvalPending) root.hide()
             }
         }
         function onApprovalPendingChanged(pending) {
