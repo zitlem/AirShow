@@ -19,7 +19,7 @@ protected:
         context->setContextProperty("appSettings", QVariantMap{
             {"receiverName", "Receiver"}, {"pinEnabled", false}, {"pin", ""}});
         context->setContextProperty("audioBridge", QVariantMap{{"muted", false}});
-        engine.load(QUrl::fromLocalFile(MAIN_QML));
+        engine.load(QUrl("qrc:/qt/qml/AirShow/qml/main.qml"));
         ASSERT_FALSE(engine.rootObjects().isEmpty());
         window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
         ASSERT_NE(window, nullptr);

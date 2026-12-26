@@ -322,16 +322,20 @@ add_executable(test_window
   ${CMAKE_SOURCE_DIR}/src/ui/VideoFrameSink.cpp
 )
 target_include_directories(test_window PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_compile_definitions(test_window PRIVATE MAIN_QML="${CMAKE_SOURCE_DIR}/qml/main.qml")
+# Same resource paths as in the app. If Qt finds the app's qmldir in the build
+# tree (it does on Windows), that file sends it to these paths.
+qt_add_resources(test_window "window_qml"
+  PREFIX "/qt/qml/AirShow"
+  BASE ${CMAKE_SOURCE_DIR}
+  FILES
+    ${CMAKE_SOURCE_DIR}/qml/main.qml
+    ${CMAKE_SOURCE_DIR}/qml/HudOverlay.qml
+    ${CMAKE_SOURCE_DIR}/qml/IdleScreen.qml
+    ${CMAKE_SOURCE_DIR}/qml/ApprovalDialog.qml
+)
 target_link_libraries(test_window PRIVATE GTest::gtest Qt6::Quick)
 add_test(NAME Window.Manual COMMAND test_window --windowed)
 add_test(NAME Window.Background COMMAND test_window --background)
 # QT_FORCE_STDERR_LOGGING: on Windows, QML load errors otherwise go to the debugger.
-set(WINDOW_TEST_ENV "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
-if(WIN32)
-  # MSYS2's Qt looks for QML modules relative to the executable, so a test in the
-  # build tree doesn't find them (the package has a qt.conf for this).
-  list(APPEND WINDOW_TEST_ENV "QML_IMPORT_PATH=${QT6_INSTALL_PREFIX}/${QT6_INSTALL_QML}")
-endif()
 set_tests_properties(Window.Manual Window.Background PROPERTIES
-  ENVIRONMENT "${WINDOW_TEST_ENV}" TIMEOUT 30)
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)
