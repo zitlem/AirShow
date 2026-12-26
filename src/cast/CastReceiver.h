@@ -43,6 +43,7 @@ public:
     // certificate can't be built, or the port can't be bound.
     bool start(uint16_t port = 8009);
     void stop();
+    void endSession();
     bool isRunning() const { return m_running; }
 
     const CastAuthCredentials& credentials() const { return m_credentials; }

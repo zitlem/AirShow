@@ -70,6 +70,7 @@ public:
     // ProtocolHandler interface
     bool        start() override;
     void        stop() override;
+    void        endSession() override;
     std::string name() const override { return "airshow"; }
     bool        isRunning() const override { return m_running; }
     void        setMediaPipeline(MediaPipeline* pipeline) override;

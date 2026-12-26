@@ -4,8 +4,9 @@
 #include <cstdint>
 #include <QObject>
 
-// Forward-declare UxPlay's opaque RAOP handle only — stream.h types are
+// Forward-declare UxPlay’s RAOP handle and callback table — stream.h types are
 // anonymous structs and cannot be forward-declared; they stay in the .cpp.
+struct raop_callbacks_s;
 struct raop_s;
 typedef struct raop_s raop_t;
 
@@ -35,6 +36,7 @@ public:
     // ProtocolHandler interface
     bool start() override;
     void stop() override;
+    void endSession() override;
     std::string name() const override { return "airplay"; }
     bool isRunning() const override { return m_running; }
     void setMediaPipeline(MediaPipeline* pipeline) override;
@@ -46,6 +48,8 @@ public:
     // Internal callbacks invoked from C trampolines in AirPlayHandler.cpp.
     // Public so the file-scope trampoline functions can call them without friend declarations.
     // These are NOT part of the ProtocolHandler interface — do not call from application code.
+    raop_callbacks_s makeCallbacks();
+    void onVideoPaused();
     void onVideoFrame(void* data);
     void onAudioFrame(void* data);
     void onConnectionInit();

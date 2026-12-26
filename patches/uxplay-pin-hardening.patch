@@ -111,6 +111,13 @@
 +}
 --- a/raop_handlers.h
 +++ b/raop_handlers.h
+@@ -270,5 +270,5 @@
+     if (raop->callbacks.display_pin) {
+          raop->callbacks.display_pin(raop->callbacks.cls, pin);
+     }
+-    logger_log(raop->logger, LOGGER_INFO, "*** CLIENT MUST NOW ENTER PIN = \"%s\" AS AIRPLAY PASSWORD", pin);
++    /* The receiver displays the PIN locally. Keep it out of the service log. */
+ }
 @@ -291,6 +291,9 @@
          data_is_plist = (strstr(header_str,"apple-binary-plist") != NULL);
          free(header_str);

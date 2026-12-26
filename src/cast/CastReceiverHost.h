@@ -8,8 +8,11 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 
 namespace airshow::cast {
+
+class CastSession;
 
 // What the Cast receiver needs from the application embedding it: admission
 // policy, connection notifications, and somewhere to play media. Everything is
@@ -30,6 +33,12 @@ public:
     virtual void requestApproval(const QString& /*senderName*/, const QHostAddress& /*peer*/,
                                  std::function<void(bool approved)> done) {
         done(true);
+    }
+
+    // A host with a persistent UI can bind the prompt to the session lifetime.
+    virtual void requestSessionApproval(CastSession* /*session*/, const QString& name,
+                                        const QHostAddress& peer, std::function<void(bool)> done) {
+        requestApproval(name, peer, std::move(done));
     }
 
     // ── Session state ────────────────────────────────────────────────────────

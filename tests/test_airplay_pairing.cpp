@@ -12,6 +12,7 @@
 #include <plist/plist.h>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <map>
 #include <set>
@@ -29,6 +30,7 @@ constexpr const char* kDeviceId = "AA:BB:CC:DD:EE:FF";
 constexpr const char* kPin = "1234";
 
 struct Server {
+    std::atomic<int> sessionEvents{0};
     std::set<std::string> registered;   // base64 keys check_register accepts
     raop_t* raop = nullptr;
     unsigned short port = 0;
@@ -39,8 +41,8 @@ struct Server {
         cb.cls = this;
         cb.audio_process = [](void*, raop_ntp_t*, audio_decode_struct*) {};
         cb.video_process = [](void*, raop_ntp_t*, video_decode_struct*) {};
-        cb.conn_init = [](void*) {};
-        cb.conn_destroy = [](void*) {};
+        cb.conn_init = [](void* cls) { ++static_cast<Server*>(cls)->sessionEvents; };
+        cb.conn_destroy = cb.conn_init;
         cb.conn_feedback = [](void*) {};
         cb.conn_reset = [](void*, int) {};
         cb.video_reset = [](void*, reset_type_t) {};
@@ -293,6 +295,16 @@ std::string base64(const std::string& raw) {
 int setupStatus(Client& c) {
     return c.request("SETUP", "rtsp://127.0.0.1/1", toBin(plist_new_dict()),
                      "application/x-apple-binary-plist").status;
+}
+
+TEST(AirPlayPairingTest, ProbeDoesNotStartOrEndASession) {
+    Server server(false);
+    {
+        Client c(server);
+        ASSERT_EQ(c.request("OPTIONS", "*", "").status, 200);
+    }
+    raop_stop_httpd(server.raop);
+    EXPECT_EQ(server.sessionEvents, 0);
 }
 
 TEST(AirPlayPairingTest, PinPairingThenVerifyThenSetup) {

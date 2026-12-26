@@ -27,6 +27,15 @@ bool ProtocolManager::startAll() {
     return ok;
 }
 
+void ProtocolManager::endSession(const std::string& protocol) {
+    for (auto& handler : m_handlers) {
+        if (handler->name() == protocol && handler->isRunning()) {
+            handler->endSession();
+            return;
+        }
+    }
+}
+
 void ProtocolManager::stopAll() {
     for (auto& h : m_handlers) {
         if (h->isRunning()) {

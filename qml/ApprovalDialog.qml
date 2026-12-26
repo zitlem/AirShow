@@ -113,7 +113,6 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             securityManager.resolveApproval(connectionBridge.pendingRequestId, true)
-                            connectionBridge.clearApprovalRequest()
                         }
                     }
                 }
@@ -146,7 +145,6 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             securityManager.resolveApproval(connectionBridge.pendingRequestId, false)
-                            connectionBridge.clearApprovalRequest()
                         }
                     }
                 }

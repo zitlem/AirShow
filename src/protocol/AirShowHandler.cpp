@@ -352,6 +352,12 @@ void AirShowHandler::processFrame(const QByteArray& frameData) {
     }
 }
 
+void AirShowHandler::endSession() {
+    if (m_state != State::Streaming) return;
+    disconnectClient();
+    if (m_pipeline) m_pipeline->resetAppsrc();
+}
+
 void AirShowHandler::disconnectClient() {
     if (m_client) {
         m_client->disconnect(this);

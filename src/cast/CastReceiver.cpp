@@ -167,6 +167,10 @@ CastSession* CastReceiver::activeSession() const {
     return nullptr;
 }
 
+void CastReceiver::endSession() {
+    if (auto* session = activeSession()) session->disconnectSender();
+}
+
 void CastReceiver::onPendingConnection() {
     auto* socket = qobject_cast<QSslSocket*>(m_server->nextPendingConnection());
     if (!socket) return;

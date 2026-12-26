@@ -15,7 +15,7 @@ public:
     // frames into freed items.
     ~ReceiverWindow();
 
-    // Load QML, retrieve GstGLVideoItem, wire pipeline
+    // Load QML, retrieve VideoFrameSink, wire pipeline
     bool load();
 
     // Public accessor for ConnectionBridge — needed by AirPlayHandler for HUD updates.
@@ -30,7 +30,6 @@ private:
     MediaPipeline&        m_pipeline;
     AppSettings&          m_settings;
     ConnectionBridge*     m_connectionBridge    = nullptr;
-    bool                  m_pipelineInitialized = false;
 };
 
 } // namespace airshow
