@@ -82,6 +82,7 @@ public:
 
 signals:
     // Connection state signals
+    void endSessionRequested(const QString& protocol);
     void connectedChanged(bool connected);
     void deviceNameChanged(const QString& deviceName);
     void protocolChanged(const QString& protocol);

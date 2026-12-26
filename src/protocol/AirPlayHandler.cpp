@@ -389,13 +389,20 @@ void AirPlayHandler::onConnectionReset() {
         QMetaObject::invokeMethod(m_connectionBridge, [this]() {
             if (!m_raop) return;
             g_warning("AirPlayHandler: mirror connection dropped — ending the session");
-            raop_stop_httpd(m_raop);
-            unsigned short port = m_port;
-            if (raop_start_httpd(m_raop, &port) < 0) {
-                g_warning("AirPlayHandler: could not restart the RAOP server");
-                m_running = false;
-            }
+            endSession();
         }, Qt::QueuedConnection);
+    }
+}
+
+void AirPlayHandler::endSession() {
+    if (!m_raop) return;
+    // Join the senders before flushing queued audio and accepting new frames.
+    raop_stop_httpd(m_raop);
+    if (m_pipeline) m_pipeline->resetAppsrc();
+    unsigned short port = m_port;
+    if (raop_start_httpd(m_raop, &port) < 0) {
+        g_warning("AirPlayHandler: could not restart the RAOP server");
+        m_running = false;
     }
 }
 

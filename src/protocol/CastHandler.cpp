@@ -37,6 +37,10 @@ bool CastHandler::start() {
     return true;
 }
 
+void CastHandler::endSession() {
+    if (m_receiver) m_receiver->endSession();
+}
+
 void CastHandler::stop() {
     if (!m_receiver) return;
     m_receiver.reset();  // stops the server and ends all sessions

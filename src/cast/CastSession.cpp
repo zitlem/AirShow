@@ -633,6 +633,11 @@ void CastSession::stopStreaming() {
 
 // ── Session teardown ──────────────────────────────────────────────────────────
 
+void CastSession::disconnectSender() {
+    // abort() emits disconnected, which stops playback and releases the HUD.
+    m_socket->abort();
+}
+
 void CastSession::onDisconnected() {
     qDebug("CastSession: socket disconnected");
     stopStreaming();

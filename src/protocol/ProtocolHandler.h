@@ -15,6 +15,9 @@ public:
     // Tear down all active sessions and stop listening.
     virtual void stop() = 0;
 
+    // Called on the Qt thread for a user-initiated disconnect.
+    virtual void endSession() = 0;
+
     // Short lowercase protocol identifier: "airplay", "cast", "dlna"
     virtual std::string name() const = 0;
 

@@ -70,3 +70,21 @@ TEST_F(WindowTest, PairingAndApprovalKeepEachOtherVisible) {
     bridge.setConnected(false);
     EXPECT_EQ(window->isVisible(), !background);
 }
+
+TEST_F(WindowTest, BackgroundCloseRequestsSessionEndBeforeHiding) {
+    QString ended;
+    QObject::connect(&bridge, &airshow::ConnectionBridge::endSessionRequested,
+                     [&](const QString& protocol) {
+        EXPECT_TRUE(window->isVisible());
+        ended = protocol;
+        bridge.setConnected(false);
+    });
+    bridge.setConnected(true, "Sender", "Cast");
+    EXPECT_TRUE(window->close());
+    EXPECT_FALSE(window->isVisible());
+    EXPECT_EQ(ended, background ? "Cast" : "");
+    if (background) {
+        bridge.setConnected(true, "New sender", "AirPlay");
+        EXPECT_TRUE(window->isVisible());
+    }
+}

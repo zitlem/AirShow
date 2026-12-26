@@ -919,8 +919,18 @@ TEST(CastReceiverTest, StandaloneHostAuthAndApproval) {
     ASSERT_TRUE(spinUntil([&] { pump(); return !got.empty(); }));
     EXPECT_EQ(statusOf(got[0])["type"].toString(), "LOAD_FAILED");
 
-    sock.disconnectFromHost();
-    ASSERT_TRUE(spinUntil([&] { return host.connected == 0; }));
+    // Closing the receiver window with active media must stop playback and
+    // disconnect the sender, while leaving the TLS listener available.
+    host.playOk = true;
+    sendCast(sock, jsonMsg(transportId.c_str(), "urn:x-cast:com.google.cast.media",
+        R"({"type":"LOAD","requestId":10,"media":{"contentId":"http://10.0.0.2:8010/u"}})"));
+    ASSERT_TRUE(spinUntil([&] { return host.played.size() == 3; }));
+    const int stops = host.stops;
+    receiver.endSession();
+    ASSERT_TRUE(spinUntil([&] { return sock.state() == QAbstractSocket::UnconnectedState; }));
+    EXPECT_EQ(host.connected, 0);
+    EXPECT_EQ(host.stops, stops + 1);
+    EXPECT_TRUE(receiver.isRunning());
 
     receiver.stop();
 }

@@ -53,6 +53,8 @@ public:
                 QObject* parent = nullptr);
     ~CastSession() override;
 
+    void disconnectSender();
+
     // Returns true once the sender has sent CONNECT to our transportId — i.e.
     // the session is an active cast, not just a discovery probe (DeviceAuth only).
     bool isActive() const { return m_didConnect; }

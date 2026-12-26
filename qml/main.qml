@@ -12,6 +12,12 @@ Window {
     height: 720
     color: "black"
     title: "AirShow"
+    // Let Qt accept the close event, including when quitting via SIGTERM.
+    onClosing: {
+        if (background && connectionBridge.connected)
+            connectionBridge.endSessionRequested(connectionBridge.protocol)
+    }
+
     function present() {
         if (windowed) {
             if (!visible || visibility === Window.Minimized) showNormal()

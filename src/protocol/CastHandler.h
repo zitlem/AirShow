@@ -25,6 +25,7 @@ public:
     // ProtocolHandler
     bool        start() override;
     void        stop() override;
+    void        endSession() override;
     std::string name() const override { return "cast"; }
     bool        isRunning() const override;
     void        setMediaPipeline(MediaPipeline* pipeline) override;

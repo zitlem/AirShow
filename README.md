@@ -47,7 +47,10 @@ A manual launch opens the idle screen in full screen (or in a normal window with
 brings the window forward for the next connection or approval prompt.
 
 For login startup use `airshow --background`. The window starts hidden and hides
-again on disconnect or close. When AirPlay asks for a PIN, the receiver shows
+again on disconnect. Closing the window ends the current session, including
+audio playback, and hides the window. AirShow stays ready for the next sender.
+
+When AirPlay asks for a PIN, the receiver shows
 the code before the session starts. If no session follows, the window hides
 after one minute unless an approval prompt is still open. Stop the process to quit (for example with SIGTERM
 on Linux). On Linux, launching AirShow again from the desktop brings forward

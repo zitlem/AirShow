@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QString>
 #include <QTcpSocket>
+#include <QThread>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QtEndian>
@@ -219,4 +220,28 @@ TEST(AirShowHandlerTest, HandshakeJsonRoundTrip) {
 
     client.disconnectFromHost();
     handler.stop();
+}
+
+TEST(AirShowHandlerTest, ReceiverDisconnectKeepsListenerReady) {
+    ConnectionBridge bridge;
+    AirShowHandler handler(&bridge);
+    ASSERT_TRUE(handler.start());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, AirShowHandler::kAirShowPort);
+        ASSERT_TRUE(client.waitForConnected(2000));
+        client.write(R"({"type":"HELLO","version":1,"deviceName":"TestDevice","codec":"h264"})" "\n");
+        client.flush();
+        for (int i = 0; i < 200 && !client.canReadLine(); ++i) {
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        ASSERT_TRUE(client.readLine().contains("HELLO_ACK"));
+        ASSERT_TRUE(bridge.isConnected());
+        handler.endSession();
+        EXPECT_FALSE(bridge.isConnected());
+        EXPECT_TRUE(handler.isRunning());
+        EXPECT_TRUE(client.state() == QAbstractSocket::UnconnectedState ||
+                    client.waitForDisconnected(2000));
+    }
 }

@@ -367,6 +367,10 @@ int main(int argc, char* argv[]) {
 
     // Protocol manager owns all protocol handlers
     airshow::ProtocolManager protocolManager(&pipeline);
+    QObject::connect(window.connectionBridge(), &airshow::ConnectionBridge::endSessionRequested,
+                     [&protocolManager](const QString& protocol) {
+        protocolManager.endSession(protocol.toLower().toStdString());
+    });
 
     // DLNA handler (Phase 5) — must be created before upnpAdvertiser.start()
     // so the SOAP callback cookie points to a live handler.

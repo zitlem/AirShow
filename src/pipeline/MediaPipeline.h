@@ -59,6 +59,7 @@ public:
     // Video frames are delivered as RGBA QImages via the VideoFrameCallback set below.
     // Uses decodebin for audio to handle AAC/ALAC codec negotiation automatically.
     bool initAppsrcPipeline(void* qmlVideoItem);
+    void resetAppsrc();
 
     // Callback invoked from GStreamer's streaming thread when a decoded video frame
     // is ready. The QImage is RGBA format. Must be set before initAppsrcPipeline().
