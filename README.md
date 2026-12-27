@@ -43,7 +43,7 @@ The Windows `.exe` unpacks itself to `%LOCALAPPDATA%\AirShow\app` the first time
 
 On a minimal Linux install the AppImage may also need `libOpenGL.so.0` (`sudo apt install libopengl0` on Ubuntu and Debian).
 
-Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow uses the system's mDNS service where there is one (macOS, Avahi on Linux, Bonjour on Windows if installed) and otherwise answers mDNS itself with its built-in responder. On Windows, allow AirShow through the firewall on private networks when asked.
+Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow uses the system's mDNS service on macOS and Linux (Avahi) where there is one, and otherwise, including on Windows, answers mDNS itself with its built-in responder. On Windows, allow AirShow through the firewall on private networks when asked.
 
 ### Receiver window
 
@@ -133,7 +133,7 @@ cmake --build build
 packaging/windows/package.sh build dist/AirShow   # optional: self-contained folder
 ```
 
-Neither the Bonjour SDK nor Bonjour itself is needed: without Bonjour, AirShow's built-in mDNS responder handles discovery.
+Neither the Bonjour SDK nor Bonjour itself is needed: AirShow's built-in mDNS responder handles discovery.
 
 ## Manual Build
 
@@ -191,7 +191,7 @@ qml/
 | DLNA | libupnp (pupnp) |
 | Google Cast | protobuf + OpenSSL (TLS, AES-CTR) + Cast Streaming over UDP |
 | Miracast | MS-MICE (TCP/RTSP) |
-| Discovery | Avahi (Linux), Bonjour (macOS, Windows if installed), built-in mDNS responder otherwise |
+| Discovery | Avahi (Linux), Bonjour (macOS), built-in mDNS responder (Windows, or wherever there is no system one) |
 | Build | CMake + Ninja |
 | Crypto | OpenSSL 3.x / 4.x |
 
