@@ -1,4 +1,5 @@
 #include "discovery/UpnpAdvertiser.h"
+#include "discovery/LanInterface.h"
 #include "protocol/DlnaHandler.h"
 #include "settings/AppSettings.h"
 
@@ -162,10 +163,19 @@ void UpnpAdvertiser::writeScpdFiles() const {
 }
 
 bool UpnpAdvertiser::start() {
-    // Initialize libupnp. nullptr = first non-loopback interface; 0 = auto port.
-    // Note: if VPN is active, this may bind to the wrong interface (Pitfall 4).
-    // For Phase 2, auto-binding is acceptable. Phase 5 can add interface selection.
-    int ret = UpnpInit2(nullptr, 0);
+    // Name the adapter: left to itself libupnp takes the first one that is up,
+    // which on Windows can be a VirtualBox or VMware host-only adapter, and then
+    // nothing reaches the LAN. It serves one adapter only. Port 0 = automatic.
+    const QByteArray lan = lanInterfaceName().toLocal8Bit();
+    int ret = lan.isEmpty() ? UPNP_E_INVALID_INTERFACE : UpnpInit2(lan.constData(), 0);
+    if (ret != UPNP_E_SUCCESS) {
+        if (!lan.isEmpty()) {
+            g_warning("UpnpAdvertiser: cannot use adapter '%s': %s (%d)",
+                      lan.constData(), UpnpGetErrorMessage(ret), ret);
+            UpnpFinish();
+        }
+        ret = UpnpInit2(nullptr, 0);
+    }
     if (ret != UPNP_E_SUCCESS) {
         g_critical("UpnpAdvertiser: UpnpInit2 failed: %s (%d)",
                    UpnpGetErrorMessage(ret), ret);
@@ -239,7 +249,8 @@ bool UpnpAdvertiser::start() {
     }
 
     m_running = true;
-    g_message("UpnpAdvertiser: DLNA MediaRenderer advertising as '%s'", name.c_str());
+    g_message("UpnpAdvertiser: DLNA MediaRenderer advertising as '%s' on %s",
+              name.c_str(), serverIp);
     return true;
 }
 

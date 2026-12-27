@@ -187,6 +187,7 @@ qt_add_executable(airshow
   src/discovery/MdnsResponder.cpp
   src/discovery/DiscoveryManager.cpp
   src/discovery/WifiDirectBeacon.cpp
+  src/discovery/LanInterface.cpp
   src/discovery/UpnpAdvertiser.cpp
   src/web/WebInterface.cpp
   src/platform/WindowsFirewall.cpp
