@@ -235,9 +235,10 @@ jobs:
             Start-Sleep -Seconds 10
             $app = @(Get-Process airshow -ErrorAction SilentlyContinue | Where-Object Path -like "$root\*")
             if ($app.Count -ne 1) { throw "run ${run}: AirShow is not running from $root" }
+            $dir = Split-Path $app[0].Path   # not readable once the process has ended
             $app | Stop-Process -Force
             $app | Wait-Process
-            $time = (Get-Item (Join-Path (Split-Path $app[0].Path) '.complete')).LastWriteTimeUtc
+            $time = (Get-Item (Join-Path $dir '.complete')).LastWriteTimeUtc
             if ($unpacked -and $time -ne $unpacked) { throw "run ${run}: unpacked again" }
             $unpacked = $time
           }
