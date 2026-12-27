@@ -188,6 +188,8 @@ jobs:
       - name: Package
         run: |
           packaging/windows/package.sh build dist/AirShow
+          # The runner has its own vulkan-1.dll, so the smoke test can't catch this.
+          test -f dist/AirShow/vulkan-1.dll
           (cd dist && zip -qr AirShow-windows-x64.zip AirShow)
 
       - name: Smoke test package

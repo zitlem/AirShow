@@ -56,20 +56,21 @@ for soup in "$PREFIX"/bin/libsoup-3.0-*.dll; do
   if [[ -f "$soup" ]]; then cp "$soup" "$OUT/"; fi
 done
 
-# Copy every MSYS2 DLL that the exe, Qt plugins or GStreamer plugins load,
+# Copy every MSYS2 DLL that the exe, Qt plugins or GStreamer plugins import,
 # repeating until nothing new is found (dependencies of dependencies).
+# Read the import tables rather than using ldd: ldd reports where a DLL resolves
+# on this machine, so one that is also in the build machine's System32 (the CI
+# runner has vulkan-1.dll there, many PCs don't) would be left out.
 prefix_bin=$(cygpath -u "$PREFIX/bin")
 while true; do
   added=0
-  while IFS= read -r dll; do
-    name=$(basename "$dll")
-    if [[ ! -f "$OUT/$name" ]]; then
-      cp "$dll" "$OUT/"
+  while IFS= read -r name; do
+    if [[ -f "$prefix_bin/$name" && ! -f "$OUT/$name" ]]; then
+      cp "$prefix_bin/$name" "$OUT/"
       added=1
     fi
-  done < <(find "$OUT" -iname '*.exe' -o -iname '*.dll' | while read -r bin; do
-             ldd "$bin" 2>/dev/null | awk '{print $3}' | grep -i "^$prefix_bin/" || true
-           done | sort -u)
+  done < <(find "$OUT" \( -iname '*.exe' -o -iname '*.dll' \) -exec objdump -p {} + |
+             awk '/DLL Name:/{print $3}' | tr -d '\r' | sort -u)
   [[ $added -eq 0 ]] && break
 done
 
