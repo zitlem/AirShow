@@ -64,7 +64,7 @@ The AirShow sender is the long-term path for Chrome/Android users because Cast a
 - GitHub Actions: Linux tests (Ubuntu 24.04), macOS build+tests, Windows (MSYS2 UCRT64) build+tests
 - No-install downloads built by CI, attached to GitHub releases on `v*` tags:
   - Windows: portable zip (`packaging/windows/package.sh`: windeployqt + GStreamer plugins + DLLs)
-  - macOS: `AirShow.app` in a .dmg (`packaging/macos/package.sh`: macdeployqt, GStreamer plugins, rpath rewrite, ad-hoc signed; Apple Silicon only; not notarized)
+  - macOS: `AirShow.app` in a .dmg (`packaging/macos/package.sh`: macdeployqt, GStreamer plugins, rpath rewrite, ad-hoc signed; Apple Silicon only, macOS 15+ because the bundled Homebrew libraries are built for the runner's macOS; not notarized)
   - Linux: AppImage built on Ubuntu 22.04 (`packaging/linux/package.sh`: linuxdeploy + Qt/GStreamer plugins)
 - Windows builds without the Bonjour SDK; pupnp is built from source where no libupnp package exists (MSYS2)
 - No Bonjour needed at runtime either: `MdnsResponder` (src/discovery) is AirShow's own mDNS/DNS-SD responder (RFC 6762/6763: probing with conflict rename, announcements, goodbyes, known-answer suppression, legacy unicast, IPv4), used when the system has no mDNS service — Windows without Bonjour, Linux without avahi-daemon. `AIRSHOW_MDNS=builtin` forces it. UxPlay's Bonjour-based `dnssd.c` is replaced by `src/airplay/airshow_dnssd.c`, so AirPlay starts without dnssd.dll. CI smoke tests browse for `_airplay._tcp` over mDNS
