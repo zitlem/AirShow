@@ -170,6 +170,7 @@ jobs:
             qt6-base:p qt6-declarative:p qt6-tools:p
             gstreamer:p gst-plugins-base:p gst-plugins-good:p
             gst-plugins-bad:p gst-plugins-ugly:p gst-libav:p
+            nsis:p
             openssl:p libplist:p protobuf:p gtest:p spdlog:p
 
       - name: Configure
@@ -191,6 +192,9 @@ jobs:
           # The runner has its own vulkan-1.dll, so the smoke test can't catch this.
           test -f dist/AirShow/vulkan-1.dll
           (cd dist && zip -qr AirShow-windows-x64.zip AirShow)
+          makensis -V2 -DSRC="$(cygpath -w "$PWD/dist/AirShow")" \
+            -DOUTFILE="$(cygpath -w "$PWD/dist/AirShow-windows-x64.exe")" \
+            -DBUILD_ID="$(date -u +%Y%m%d%H%M%S)" packaging/windows/portable.nsi
 
       - name: Smoke test package
         # Run from the zip's folder with MSYS2 off PATH: the app must start and
@@ -216,10 +220,35 @@ jobs:
               $log -match 'dnssd_init failed' -or
               -not $mdnsOk) { exit 1 }
 
+      - name: Smoke test single exe
+        # It must unpack, start AirShow from there, remove an older version and
+        # reuse the unpacked copy on the next run.
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $root = "$env:LOCALAPPDATA\AirShow\app"
+          New-Item -ItemType Directory -Force "$root\older" | Out-Null
+          $unpacked = $null
+          foreach ($run in 1, 2) {
+            $p = Start-Process dist\AirShow-windows-x64.exe -ArgumentList '--windowed' -PassThru
+            if (-not $p.WaitForExit(180000)) { throw "run ${run}: launcher did not exit" }
+            Start-Sleep -Seconds 10
+            $app = @(Get-Process airshow -ErrorAction SilentlyContinue | Where-Object Path -like "$root\*")
+            if ($app.Count -ne 1) { throw "run ${run}: AirShow is not running from $root" }
+            $app | Stop-Process -Force
+            $app | Wait-Process
+            $time = (Get-Item (Join-Path (Split-Path $app[0].Path) '.complete')).LastWriteTimeUtc
+            if ($unpacked -and $time -ne $unpacked) { throw "run ${run}: unpacked again" }
+            $unpacked = $time
+          }
+          if (Test-Path "$root\older") { throw "older version was not removed" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: AirShow-windows-x64
-          path: dist/AirShow-windows-x64.zip
+          path: |
+            dist/AirShow-windows-x64.zip
+            dist/AirShow-windows-x64.exe
 
   release:
     name: Publish release
@@ -235,6 +264,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
+            AirShow-windows-x64.exe
             AirShow-windows-x64.zip
             AirShow-macos-arm64.dmg
             AirShow-linux-x86_64.AppImage

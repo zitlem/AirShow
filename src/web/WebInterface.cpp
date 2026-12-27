@@ -121,7 +121,7 @@ void WebInterface::handleRequest(QTcpSocket* socket) {
         } else {
             // Redirect to GitHub releases
             QByteArray redirect = "HTTP/1.1 302 Found\r\n"
-                "Location: https://github.com/AirShow/AirShow/releases/latest\r\n"
+                "Location: https://github.com/zitlem/AirShow/releases/latest\r\n"
                 "Connection: close\r\n\r\n";
             socket->write(redirect);
             socket->flush();
@@ -154,7 +154,7 @@ QByteArray WebInterface::buildLandingPage() const {
             "<a href=\"/download/sender.apk\" class=\"btn\">Download AirShow Sender (Android APK)</a>");
     } else {
         downloadSection = QStringLiteral(
-            "<a href=\"https://github.com/AirShow/AirShow/releases/latest\" class=\"btn\" target=\"_blank\">"
+            "<a href=\"https://github.com/zitlem/AirShow/releases/latest\" class=\"btn\" target=\"_blank\">"
             "Download AirShow Sender from GitHub</a>");
     }
 

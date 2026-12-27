@@ -63,7 +63,7 @@ The AirShow sender is the long-term path for Chrome/Android users because Cast a
 ### 6. Release hardening — in progress (issue #1: Windows build / binaries)
 - GitHub Actions: Linux tests (Ubuntu 24.04), macOS build+tests, Windows (MSYS2 UCRT64) build+tests
 - No-install downloads built by CI, attached to GitHub releases on `v*` tags:
-  - Windows: portable zip (`packaging/windows/package.sh`: windeployqt + GStreamer plugins + DLLs)
+  - Windows: portable zip (`packaging/windows/package.sh`: windeployqt + GStreamer plugins + DLLs), and the same folder as a single self-unpacking `.exe` (`packaging/windows/portable.nsi`)
   - macOS: `AirShow.app` in a .dmg (`packaging/macos/package.sh`: macdeployqt, GStreamer plugins, rpath rewrite, ad-hoc signed; Apple Silicon only, macOS 15+ because the bundled Homebrew libraries are built for the runner's macOS; not notarized)
   - Linux: AppImage built on Ubuntu 22.04 (`packaging/linux/package.sh`: linuxdeploy + Qt/GStreamer plugins)
 - Windows builds without the Bonjour SDK; pupnp is built from source where no libupnp package exists (MSYS2)

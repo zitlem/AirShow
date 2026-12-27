@@ -34,9 +34,14 @@ Prebuilt builds are on the [Releases](https://github.com/zitlem/AirShow/releases
 
 | Platform | Download | Run |
 |----------|----------|-----|
-| Windows 10/11 (x64) | `AirShow-windows-x64.zip` | Unzip anywhere, run `AirShow\airshow.exe` |
+| Windows 10/11 (x64) | `AirShow-windows-x64.exe` | Double-click it |
+| Windows 10/11 (x64), as a folder | `AirShow-windows-x64.zip` | Unzip anywhere, run `AirShow\airshow.exe` |
 | macOS 15+ (Apple Silicon) | `AirShow-macos-arm64.dmg` | Open the .dmg and run AirShow (or drag it anywhere). It isn't notarized: the first time, right-click → **Open**. |
 | Linux (x86_64, glibc 2.35+) | `AirShow-linux-x86_64.AppImage` | `chmod +x AirShow-*.AppImage && ./AirShow-*.AppImage` |
+
+The Windows `.exe` unpacks itself to `%LOCALAPPDATA%\AirShow\app` the first time, which takes a little longer, and reuses that copy afterwards. To update, download the new `.exe`; your settings are kept and the old copy is removed. To see the output of command-line options such as `--list-remembered`, use the `.zip`.
+
+On a minimal Linux install the AppImage may also need `libOpenGL.so.0` (`sudo apt install libopengl0` on Ubuntu and Debian).
 
 Device discovery (AirPlay, Google Cast, Miracast) needs nothing extra: AirShow uses the system's mDNS service where there is one (macOS, Avahi on Linux, Bonjour on Windows if installed) and otherwise answers mDNS itself with its built-in responder. On Windows, allow AirShow through the firewall on private networks when asked.
 
