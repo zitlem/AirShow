@@ -80,8 +80,7 @@ AirShow for Windows
 
 Run airshow.exe. Allow it through Windows Firewall when asked (private networks).
 
-Nothing else is needed for discovery: AirShow answers mDNS itself (or uses
-Apple's Bonjour if it is installed). If your phone or browser doesn't see
+Nothing else is needed for discovery: AirShow answers mDNS itself. If your phone or browser doesn't see
 AirShow, check that the PC's network is set to Private and that AirShow is
 allowed through Windows Firewall.
 
